@@ -207,6 +207,7 @@ then, set `hdr = false` for a normal picture.
 | `smaa_predication` | `true` | SMAA also uses depth: cleaner edges, less blur on text and textures. |
 | `taa_lod_bias` | `-0.5` | With TAA: slightly sharper textures (-2 to 0). |
 | `sharpen` | `0` | Sharpening: 0, 0.25, 0.5, 0.75, 1. |
+| `ao` | `off` | Ambient occlusion (GTAO): `off`, `low`, `medium`, `high`. Soft contact shadows under cars, wheels and walls, applied before anti-aliasing and the HUD. |
 | `anisotropy` | `game` | Texture filtering: `game` (PC original), `off`, 2-16. |
 | `draw_distance` | `console` | Scenery detail distance: `console`, `1.5`, `2`. Above `console` smoke and sparks also thin out later. |
 | `visibility_lists` | `game` | `off` (BY DISTANCE): things hidden behind buildings are drawn too, so less pops in when you turn a corner. Costs frame time and streaming memory; keep `game` on the Steam Deck. Restart. |

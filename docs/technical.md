@@ -837,6 +837,19 @@ shader constant uploads with the camera's matrices and logs the tally per regist
 the offset into the camera instead (the first way) until that second; `SS_TAA_HISTORY8=1` keeps the history in the final
 target's format, `SS_TAA_MRT=0` the depth copy as its own pass.
 
+### Ambient occlusion (`ao`, `src/ao_core.h`, `src/postfx.cpp`)
+
+`ao = off | low | medium | high` (default `off`; `SS_AO`; overlay GRAPHICS > AMBIENT OCCLUSION, live while `postfx.cpp`'s
+hooks are in) runs Ground Truth Ambient Occlusion (GTAO, Jimenez et al. 2016) inside `postfx.cpp` before anti-aliasing,
+sharpening, HDR and the HUD. It reads the game's INTZ G-buffer depth and the scene camera's projection matrix (`P[0]`,
+`P[5]`, `P[10]`, `P[14]`, so custom FOV and ultrawide aspect ratios match automatically; split screen and menus without a
+single perspective camera are skipped). The occlusion pass runs at half resolution (`G16R16F`, `A8R8G8B8` fallback), snapped to exact full-res texel centres,
+with edge-preserving 4-neighbour normal reconstruction, normal bias, distance falloff and horizon-angle integration
+(2x3, 3x4 or 5x5 directions x steps) using Jimenez's 4x4 spatial noise. It is followed by a 2-pass separable
+plane-aware bilateral blur (H + V) operating on inverse depth (`1/z`) with 4-period notch weights, and a full-resolution
+4-tap bilateral upsample and linear-light composite with multi-bounce colour approximation and luminance protection so
+headlights, fire and sky glare are not darkened. All three `ps_3_0` shaders compile on `shadercache.cpp`'s worker thread.
+
 ### Shader compiles off the render thread (`shader_cache`, `src/shadercache.cpp`)
 
 The patch's HLSL (anti-aliasing, sharpening, HDR) is compiled on a worker thread of its own, below normal priority, one
