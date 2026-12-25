@@ -20,20 +20,26 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include "addrs.h"
 #include "ss_common.h"
 
 namespace {
 
-// The exe every address of this patch belongs to: SplitSecond.exe of the Steam depot, build 385319.
-constexpr ULONGLONG kSteamExeSize = 23359488;
-constexpr char kSteamExeSha[] = "82b3b577b40b7703ac7bd95d40a67521f43ad27ef84c3fa14bc4c089235c4453";
-// The other two untouched Steam language builds (depots 297867 and 297866), told apart by size and PE time stamp.
-// They stay unsupported (the patch is off, as for any other exe); only the message says how to get the supported one.
-const char* OtherSteamLanguage(ULONGLONG size, unsigned long stamp) {
-  if (size == 23392256 && stamp == 0x4BE3EA74) return "Russian";
-  if (size == 23379968 && stamp == 0x4BE13CC6) return "Polish";
-  return nullptr;
-}
+// Supported untouched Steam builds of SplitSecond.exe (all Steam language depots).
+struct SupportedBuild {
+  SsExeBuild id;
+  ULONGLONG size;
+  const char* sha256;
+  const char* label;
+};
+constexpr SupportedBuild kSupportedBuilds[] = {
+    {SsExeBuild::kSteamEn, 23359488, "82b3b577b40b7703ac7bd95d40a67521f43ad27ef84c3fa14bc4c089235c4453",
+     "known Steam build 385319"},
+    {SsExeBuild::kSteamRu, 23392256, "290860cee89a2b4968666ff7df887640786dde08a17deb829a1882c40a4bbac3",
+     "known Steam build 385319 (Russian)"},
+    {SsExeBuild::kSteamPl, 23379968, "fbb9d86df177cfa1e2f4f33c1ae46ca68889ee0adc51dfb7d97ae0ef0a90ed03",
+     "known Steam build 385319 (Polish)"},
+};
 // DXVK 2.7.1's 32-bit d3d9.dll, as the package ships it in dxvk\ (tools/dist/make-dist.sh, DXVK_D3D9_SHA).
 constexpr ULONGLONG kDxvkSize = 4493326;
 constexpr char kDxvkSha[] = "00ecd422b3b12e9d3b309785f3f19431405389d80eb4a37018ebc63e2d87d900";
@@ -248,17 +254,25 @@ bool ss_srccheck_run(void* self_module, bool conf_present, bool boxes, bool test
   const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(
       reinterpret_cast<const char*>(GetModuleHandleW(nullptr)) + reinterpret_cast<const IMAGE_DOS_HEADER*>(GetModuleHandleW(nullptr))->e_lfanew);
   // A size match with no hash (CNG failed) counts as known: a failing hash must not switch a good install off.
-  g_known = opened && size == kSteamExeSize && (sha.empty() || sha == kSteamExeSha);
-  if (test_unknown) g_known = false;
+  const SupportedBuild* matched = nullptr;
+  if (opened && !test_unknown) {
+    for (const SupportedBuild& b : kSupportedBuilds) {
+      if (size == b.size && (sha.empty() || sha == b.sha256)) {
+        matched = &b;
+        break;
+      }
+    }
+  }
+  g_known = matched != nullptr;
+  ss_addrs_set_build(matched ? matched->id : SsExeBuild::kUnknown);
+  ss_addrs_set_miss_logger([](uintptr_t en_va) {
+    ss_log("[addrs] unmapped VA 0x%08lX (missing from kAddrMap)", static_cast<unsigned long>(en_va));
+  });
   ss_log("[srccheck] exe %s: %llu bytes, SHA-256 %s, PE time stamp 0x%08lx (%.0f ms): %s%s", Utf8(exe_name).c_str(), size,
          opened ? (sha.empty() ? "(could not be made)" : sha.c_str()) : "(the file could not be read)",
          static_cast<unsigned long>(nt->FileHeader.TimeDateStamp), ms,
-         g_known ? "known Steam build 385319" : "NOT the Steam build this patch supports; the patch is off",
+         matched ? matched->label : "NOT the Steam build this patch supports; the patch is off",
          test_unknown ? " (srccheck_test = exe)" : "");
-  const char* lang = g_known || !opened ? nullptr : OtherSteamLanguage(size, nt->FileHeader.TimeDateStamp);
-  if (lang)
-    ss_log("[srccheck] this is the %s Steam version of the exe; the supported one is the English / German Steam exe: in "
-           "Steam set the game's language to English (Properties > General > Language) and let Steam update it", lang);
 
   // ---- the patch's own files
   if (!conf_present) ss_log("[srccheck] splitsecond.conf is not beside the DLL");
@@ -319,20 +333,15 @@ bool ss_srccheck_run(void* self_module, bool conf_present, bool boxes, bool test
 
   // ---- the boxes (not when the patch is switched off by having no splitsecond.conf)
   if (!boxes) return g_known;
-  if (!g_known && lang) {
-    Box(std::string("Back on Air: this is the ") + lang + " Steam version of SplitSecond.exe.\n"
-        "Back on Air supports only the English / German Steam exe.\n\n"
-        "In Steam, right-click Split/Second > Properties > General > Language, choose English, "
-        "let Steam download the update, and the patch will work.\n\n"
-        "The patch is off for now. The game runs without it.\n"
-        "Details are in splitsecond-patch.log.");
-  } else if (!g_known) {
+  if (!g_known) {
     char t[160];
     snprintf(t, sizeof t, "%llu bytes, SHA-256 %s...", size, Short(sha).c_str());
     Box("Back on Air: " + Utf8(exe_name) +
         " is not the Steam version of Split/Second that this patch supports.\n\n"
         "Found: " + (opened ? std::string(t) : std::string("the file could not be read")) + "\n"
-        "Expected: 23359488 bytes, SHA-256 82b3b577b40b7703...\n\n"
+        "Expected: 23359488 bytes, SHA-256 82b3b577b40b7703... (EN/DE/FR/IT/ES)\n"
+        "      or: 23392256 bytes, SHA-256 290860cee89a2b49... (Russian)\n"
+        "      or: 23379968 bytes, SHA-256 fbb9d86df177cfa1... (Polish)\n\n"
         "The patch is off. The game runs without it.\n"
         "Details are in splitsecond-patch.log.");
   } else if (!list.empty() && !SeenBefore(dir, list)) {

@@ -88,12 +88,13 @@ bool CheckBuild() {
   static const uint8_t q28[] = {0xC7, 0x44, 0x24, 0x20, 0x28, 0x00, 0x00, 0x00};  // 0x4D6406 mov [esp+0x20], 0x28
   static const uint8_t key[] = {0x8B, 0x4C, 0x87, 0x04};                           // 0x40EEB3 mov ecx, [edi+eax*4+4]
   static const uint8_t buf[] = {0x8D, 0x94, 0x31, 0x17, 0xE5, 0x00, 0x00};          // 0x40D2D8 lea edx, [ecx+esi+0xE517]
-  if (!Readable(0x40EEB3, 4) || !Readable(0x4D6367, 8) || !Readable(0x4D6406, 8) || !Readable(0x40D2D8, 7)) return false;
-  if (memcmp(reinterpret_cast<const void*>(0x4D6367), q25, 8) || memcmp(reinterpret_cast<const void*>(0x4D6406), q28, 8) ||
-      memcmp(reinterpret_cast<const void*>(0x40EEB3), key, 4) || memcmp(reinterpret_cast<const void*>(0x40D2D8), buf, 7))
+  if (!Readable(ss_addr(0x40EEB3), 4) || !Readable(ss_addr(0x4D6367), 8) || !Readable(ss_addr(0x4D6406), 8) || !Readable(ss_addr(0x40D2D8), 7)) return false;
+  if (!ss_sig_match(0x4D6367, q25, 8) || !ss_sig_match(0x4D6406, q28, 8) ||
+      !ss_sig_match(0x40EEB3, key, 4) || !ss_sig_match(0x40D2D8, buf, 7))
     return false;
   // Both defaults: rows 24..27 hold actions 0x25..0x28, the row before is 0x24 (Back) and the row after 0x29.
-  for (uintptr_t t : kDefaults) {
+  for (uintptr_t t_en : kDefaults) {
+    const uintptr_t t = ss_addr(t_en);
     if (!Readable(t, 0x45 * kRowSize)) return false;
     if (Rd(t + (kFirstRow - 1) * kRowSize) != 0x24 || Rd(t + (kFirstRow + 4) * kRowSize) != 0x29) return false;
     for (int i = 0; i < 4; ++i) {
@@ -134,14 +135,14 @@ void ss_keyrepeat_start() {
 namespace {
 // Test aid: the steps the menus get this frame (the block is rebuilt once per update and read here between frames).
 void StepLog() {
-  const uintptr_t fe = Rd(0xD64E08);
+  const uintptr_t fe = Rd(ss_addr(0xD64E08));
   if (!fe || !Readable(fe, 0x68) || !Rd(fe + 0x64)) return;  // +0x64: the menus' player (none yet: no block built)
   const uint32_t b = Rd(fe + 4);  // left, right, up, down
   static uint32_t last = 0;
   static int was_in_game = -1;
   if (int(g_in_game) != was_in_game) {
     was_in_game = g_in_game;
-    ss_log("[keyrepeat] in-game controller %08X: %s", Rd(kController), g_in_game ? "up (a press here does not repeat)" : "none");
+    ss_log("[keyrepeat] in-game controller %08X: %s", Rd(ss_addr(kController)), g_in_game ? "up (a press here does not repeat)" : "none");
   }
   static DWORD t0 = GetTickCount();
   // All four at once is the block the menus hold while they load (65 lines in a boot, none a key): said once, not logged.
@@ -166,7 +167,7 @@ void StepLog() {
 void ss_keyrepeat_keys(unsigned char* state) {
   if (!g_mirror) return;
   for (uint32_t vk : kVk) state[vk] = 0;
-  const uintptr_t m = Rd(kManager);
+  const uintptr_t m = Rd(ss_addr(kManager));
   const uintptr_t p = reinterpret_cast<uintptr_t>(state);
   if (!m || (p != m + kKeyBuffers && p != m + kKeyBuffers + 0x100)) return;
   static keyrepeat::State s;
@@ -197,19 +198,19 @@ void ss_keyrepeat_present() {
       return;
     }
     g_mirror = true;
-    const int n = Fill(kDefaults[0]) + Fill(kDefaults[1]);
+    const int n = Fill(ss_addr(kDefaults[0])) + Fill(ss_addr(kDefaults[1]));
     defaults_done = true;
     ss_log("[keyrepeat] keys 0x97..0x9A (the arrows, mirrored) on the menu repeat rows (actions 0x25..0x28) of the keyboard "
            "defaults: %d rows written", n);
   }
   {
-    const uintptr_t c = Rd(kController);
-    g_in_game = c && Readable(c, 4) && Rd(c) == kControllerVt;
+    const uintptr_t c = Rd(ss_addr(kController));
+    g_in_game = c && Readable(c, 4) && Rd(c) == ss_addr(kControllerVt);
   }
   if (g_steplog) StepLog();
   static unsigned frame = 0;
   if (++frame & 31) return;
-  const uintptr_t m = Rd(kManager);
+  const uintptr_t m = Rd(ss_addr(kManager));
   if (!m || !Readable(m + kCount, 8)) return;
   const uint32_t count = Rd(m + kCount);
   const uintptr_t arr = Rd(m + kEntries);

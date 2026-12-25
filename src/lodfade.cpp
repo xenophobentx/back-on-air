@@ -548,7 +548,7 @@ double g_cam_time = 0;
 
 bool IsShadowPass(uint32_t id) {
   for (uintptr_t va : kShadowPassIds)
-    if (*reinterpret_cast<const volatile uint32_t*>(va) == id) return true;
+    if (*reinterpret_cast<const volatile uint32_t*>(ss_addr(va)) == id) return true;
   return false;
 }
 
@@ -788,16 +788,16 @@ void PpPutBack(PpFade& f) {
 // distance, where the title stops drawing it. The band is the title's fade range, at least 2 m per frame of the
 // fade's length (30 m on, 60 m high), at most half the distance. -1: no fade (no limit, or not in the band).
 float PpShare(uintptr_t object, const float cam[3], int frames) {
-  if (!*reinterpret_cast<const volatile uint8_t*>(kPpDistsOn)) return -1.0f;
+  if (!*reinterpret_cast<const volatile uint8_t*>(ss_addr(kPpDistsOn))) return -1.0f;
   uint32_t group = 0;
   Get(object + kPpGroup, group);
   float dist = GetF(object + kPpOwnDist, 0.0f), range = GetF(object + kPpOwnFade, 0.0f);
   if (dist == 0.0f && group) dist = GetF(group + 0x88, 0.0f);
   if (dist == 0.0f)
-    dist = GetF(object + kPpSize, 0.0f) * *reinterpret_cast<const volatile float*>(kPpAutoScale) +
-           *reinterpret_cast<const volatile float*>(kPpAutoOffset);
+    dist = GetF(object + kPpSize, 0.0f) * *reinterpret_cast<const volatile float*>(ss_addr(kPpAutoScale)) +
+           *reinterpret_cast<const volatile float*>(ss_addr(kPpAutoOffset));
   if (range == 0.0f && group) range = GetF(group + 0x8C, 0.0f);
-  if (range == 0.0f) range = *reinterpret_cast<const volatile float*>(kPpAutoFade);
+  if (range == 0.0f) range = *reinterpret_cast<const volatile float*>(ss_addr(kPpAutoFade));
   if (!(dist > 0.0f) || dist > 1.0e6f) return -1.0f;
   float box[8];
   if (!GetBlock(object + kPpBox, box, 0x20)) return -1.0f;
@@ -818,9 +818,9 @@ float PpShare(uintptr_t object, const float cam[3], int frames) {
 void ScanPowerplays(int frames) {
   uint32_t game = 0, sys = 0, manager = 0, list = 0, count = 0, array = 0, views = 0;
   float cam[3];
-  const bool ok = g_pp_known && Get(kGame, game) && game && Get(game + kGamePowerplays, sys) && sys &&
+  const bool ok = g_pp_known && Get(ss_addr(kGame), game) && game && Get(game + kGamePowerplays, sys) && sys &&
                   Get(sys + kPpManager, manager) && manager && Get(manager, list) && list && Get(list + 0x14, count) &&
-                  Get(list + 0x18, array) && count <= 4096 && Get(kViews, views) && views &&
+                  Get(list + 0x18, array) && count <= 4096 && Get(ss_addr(kViews), views) && views &&
                   GetBlock(views + 0x68 + kCameraPosition, cam, 12);
   for (PpFade& f : g_pp) f.share = -1.0f;
   if (ok && frames >= 0 && (frames > 0 || g_test_share >= 0.0f)) {
@@ -911,10 +911,10 @@ float SectorDistance(uint32_t sector, const float cam[3]) {
 void ScanShadows(uint32_t env, uint32_t manager, const float cam[3], bool can_start) {
   if (!g_shadow_known) return;
   const double t0 = Now();
-  const float high = *reinterpret_cast<const volatile float*>(kHighDist), mid = *reinterpret_cast<const volatile float*>(kMidDist);
-  const uint32_t max_lod = *reinterpret_cast<const volatile uint32_t*>(kMaxShadowLod);
+  const float high = *reinterpret_cast<const volatile float*>(ss_addr(kHighDist)), mid = *reinterpret_cast<const volatile float*>(ss_addr(kMidDist));
+  const uint32_t max_lod = *reinterpret_cast<const volatile uint32_t*>(ss_addr(kMaxShadowLod));
   // The caps as 0x7C1BD0 reads them: none (3) while they are off or the camera is in no cell.
-  const bool caps_off = *reinterpret_cast<const volatile uint8_t*>(kCapsOff) != 0;
+  const bool caps_off = *reinterpret_cast<const volatile uint8_t*>(ss_addr(kCapsOff)) != 0;
   uint32_t caps = 0, cell = 0xFFFFFFFF, cells = 0, bytes = 0;
   if (!caps_off && (!Get(manager + kManagerCaps, caps) || !caps || !Get(caps, cell))) return;
   if (!caps_off && cell != 0xFFFFFFFF &&
@@ -1044,7 +1044,7 @@ struct PropCounters {
 void PropFrame(int frames, bool split) {
   g_pv.on = false;
   uint32_t mgr = 0, views = 0;
-  if (!g_prop_known || frames <= 0 || split || !Get(kPropManager, mgr) || !mgr || !Get(kViews, views) || !views) return;
+  if (!g_prop_known || frames <= 0 || split || !Get(ss_addr(kPropManager), mgr) || !mgr || !Get(ss_addr(kViews), views) || !views) return;
   float cam[7];
   if (!GetBlock(views + 0x68 + 0x10, cam, 12) || !GetBlock(views + 0x68 + 0x40, cam + 3, 12)) return;
   const float dist = GetF(mgr + 0x28, -1.0f), len = sqrtf(cam[3] * cam[3] + cam[4] * cam[4] + cam[5] * cam[5]);
@@ -1064,17 +1064,21 @@ float PropShare(uintptr_t anchor) {
   if (!g_pv.on) return -1.0f;
   const uintptr_t top = reinterpret_cast<uintptr_t>(reinterpret_cast<NT_TIB*>(NtCurrentTeb())->StackBase);
   auto at = [&](uintptr_t p) { return *reinterpret_cast<const volatile uint32_t*>(p); };
+  const uint32_t prop_model_ret = static_cast<uint32_t>(ss_addr(kPropModelRet));
+  const uint32_t prop_view_ret = static_cast<uint32_t>(ss_addr(kPropViewRet));
+  const uint32_t prop_shadow_ret = static_cast<uint32_t>(ss_addr(kPropShadowRet));
+  const uintptr_t model_lo = ss_addr(kModelDrawLo), model_hi = ss_addr(kModelDrawHi);
   uintptr_t slot = 0;
   for (int i = 0; i < g_nprop_off && !slot; ++i) {
     const uintptr_t p = anchor + g_prop_off[i];
-    if (p + 0x120 < top && at(p) == kPropModelRet) slot = p;
+    if (p + 0x120 < top && at(p) == prop_model_ret) slot = p;
   }
   if (!slot) {
     // Not at a depth seen before: look through the stack now and then (a missed draw is drawn whole).
     if ((++g_prop_tick & 31) != 0) return -1.0f;
     ++g_pn.scans;
     for (uintptr_t p = anchor; p < anchor + 0x2000 && p + 0x120 < top; p += 4)
-      if (at(p) == kPropModelRet) {
+      if (at(p) == prop_model_ret) {
         slot = p;
         break;
       }
@@ -1086,14 +1090,14 @@ float PropShare(uintptr_t anchor) {
   for (uintptr_t p = slot - 0x60; p < slot && !live; p += 4)
     if (p >= anchor) {
       const uint32_t v = at(p);
-      live = v > kModelDrawLo && v < kModelDrawHi;
+      live = v > model_lo && v < model_hi;
     }
   if (!live) return -1.0f;
   const uintptr_t frame = slot + 0x14;  // 0x818FE0's esp
   int pass = -1;
   for (uintptr_t p = frame + 0xEC; p <= frame + 0x108 && pass < 0; p += 4) {
     const uint32_t v = at(p);
-    pass = v == kPropViewRet ? 0 : v == kPropShadowRet ? 1 : -1;
+    pass = v == prop_view_ret ? 0 : v == prop_shadow_ret ? 1 : -1;
   }
   if (pass < 0) return -1.0f;
   const uint32_t off = static_cast<uint32_t>(slot - anchor);
@@ -1285,7 +1289,7 @@ void ScanZones(uint32_t manager, int frames, bool cut, bool split, double now) {
   g_zs.proxy[2] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_zs.shown.data()));
   const uint32_t mine = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_zs.proxy));
   uintptr_t where[2] = {manager + kManagerZone, 0};
-  if (Get(kGame, game) && game && Get(game + kGamePowerplays, sys) && sys && Get(sys + kPpManager, pp) && pp)
+  if (Get(ss_addr(kGame), game) && game && Get(game + kGamePowerplays, sys) && sys && Get(sys + kPpManager, pp) && pp)
     where[1] = pp + kPpManagerZone;
   for (int i = 0; i < 2; ++i) {
     uint32_t cur = 0;
@@ -1319,18 +1323,19 @@ void ZonePutBack() {
 float ZoneShare(uintptr_t anchor, bool* old) {
   const uintptr_t top = reinterpret_cast<uintptr_t>(reinterpret_cast<NT_TIB*>(NtCurrentTeb())->StackBase);
   auto at = [&](uintptr_t p) { return *reinterpret_cast<const volatile uint32_t*>(p); };
+  const uint32_t zone_batch_ret = static_cast<uint32_t>(ss_addr(kZoneBatchRet));
   auto caller = [&](uintptr_t slot) -> uintptr_t {  // 0x832300's return into a zone draw, above the slot
     for (uintptr_t s = slot + 0x38; s <= slot + 0x3C; s += 4) {
       const uint32_t v = at(s);
       for (uint32_t r : kZoneRets)
-        if (v == r) return s;
+        if (v == ss_addr(r)) return s;
     }
     return 0;
   };
   uintptr_t slot = 0, ret = 0;
   for (int i = 0; i < g_nzone_off && !ret; ++i) {
     const uintptr_t p = anchor + g_zone_off[i];
-    if (p + 0x40 < top && at(p) == kZoneBatchRet) {
+    if (p + 0x40 < top && at(p) == zone_batch_ret) {
       slot = p;
       ret = caller(p);
     }
@@ -1339,7 +1344,7 @@ float ZoneShare(uintptr_t anchor, bool* old) {
     if ((++g_zone_tick & 31) != 0) return -1.0f;
     ++g_zn.stack_scans;
     for (uintptr_t p = anchor; p < anchor + 0x2000 && p + 0x40 < top && !ret; p += 4)
-      if (at(p) == kZoneBatchRet) {
+      if (at(p) == zone_batch_ret) {
         slot = p;
         ret = caller(p);
       }
@@ -1372,7 +1377,7 @@ void Scan() {
   g_frame_time = t0;
   g_scanned = true;
   uint32_t game = 0, env = 0, count = 0, entries = 0, second = 0, manager = 0, nsectors = 0, sectors = 0, cell = 0;
-  if (!Get(kGame, game) || !game || !Get(game + kGameEnv, env) || !env) return;
+  if (!Get(ss_addr(kGame), game) || !game || !Get(game + kGameEnv, env) || !env) return;
   if (!Get(env + kEnvViewLists + 4, count) || !Get(env + kEnvViewLists + 8, entries) || count > 4096) return;
   if (!Get(env + kEnvManager, manager) || !Get(manager + kManagerSectors, nsectors) || !Get(manager + kManagerSectors + 4, sectors) ||
       !Get(manager + kManagerCell, cell) || nsectors > 8192)
@@ -1402,7 +1407,7 @@ void Scan() {
   ScanZones(manager, frames, cut, split, t0);
   // The sectors: who came on and went, and why.
   uint32_t caps = 0, cap_cell = 0xFFFFFFFF, cap_cells = 0, cap_bytes = 0;
-  if (*reinterpret_cast<const volatile uint8_t*>(kCapsOff) == 0 && Get(manager + kManagerCaps, caps) && caps &&
+  if (*reinterpret_cast<const volatile uint8_t*>(ss_addr(kCapsOff)) == 0 && Get(manager + kManagerCaps, caps) && caps &&
       Get(caps, cap_cell) && cap_cell < 0x10000 && Get(caps + 0xC, cap_cells) && cap_cells)
     Get(cap_cells + cap_cell * 0x58 + 0x54, cap_bytes);
   for (uint32_t i = 0; i < nsectors && !split; ++i) {
@@ -1696,7 +1701,7 @@ bool Readable(uintptr_t p, size_t n) {
 template <size_t N>
 bool Matches(const Sig (&sigs)[N]) {
   for (const Sig& s : sigs)
-    if (!Readable(s.va, s.n) || memcmp(reinterpret_cast<const void*>(s.va), s.b, s.n) != 0) return false;
+    if (!Readable(ss_addr(s.va), s.n) || !ss_sig_match(s.va, s.b, s.n)) return false;
   return true;
 }
 
@@ -1704,7 +1709,7 @@ bool KnownBuild() { return Matches(kSigs); }
 
 // The device's slots, once it exists (and after patch.cpp / quality.cpp took theirs of the same vtable).
 bool HookDevice() {
-  const uintptr_t r = *reinterpret_cast<const volatile uint32_t*>(kRenderer);
+  const uintptr_t r = *reinterpret_cast<const volatile uint32_t*>(ss_addr(kRenderer));
   if (!r || !Readable(r + kRendererDevice, 4)) return false;
   const uintptr_t dev = *reinterpret_cast<const volatile uint32_t*>(r + kRendererDevice);
   if (!dev || !Readable(dev, 4)) return false;

@@ -69,7 +69,7 @@ const char* const kLabels[8] = {
 };
 
 const char* Label() {
-  const int lang = *reinterpret_cast<const volatile int*>(kLanguage);
+  const int lang = *reinterpret_cast<const volatile int*>(ss_addr(kLanguage));
   return (lang >= 0 && lang < 8) ? kLabels[lang] : kLabels[1];
 }
 
@@ -150,13 +150,13 @@ void ENTRY_THIS BarHook(void* self) {
     AddPrompt(Rd(s + kBarIdle), "Options");
     AddPrompt(Rd(s + kBarConfirm), "Options (confirm)");
   }
-  reinterpret_cast<BarFn>(kOrigBar)(self);
+  reinterpret_cast<BarFn>(ss_addr(kOrigBar))(self);
 }
 
 void PlayPromptSelect() {
   uint32_t handle[4] = {0, 0, 0, 0};  // the game's handle is one pointer
-  reinterpret_cast<PlayFn>(kPlayEvent)(handle, reinterpret_cast<const char*>(kPromptSelect), 0, 1, 0);
-  reinterpret_cast<ReleaseFn>(kReleaseEvent)(handle);
+  reinterpret_cast<PlayFn>(ss_addr(kPlayEvent))(handle, reinterpret_cast<const char*>(ss_addr(kPromptSelect)), 0, 1, 0);
+  reinterpret_cast<ReleaseFn>(ss_addr(kReleaseEvent))(handle);
 }
 
 void ENTRY_THIS InputHook(void* self, unsigned char* in) {
@@ -167,10 +167,10 @@ void ENTRY_THIS InputHook(void* self, unsigned char* in) {
     block[kYPart] = 0;
     ss_menu_request_open("Options screen, Y");
     PlayPromptSelect();
-    reinterpret_cast<InputFn>(kOrigInput)(self, block);
+    reinterpret_cast<InputFn>(ss_addr(kOrigInput))(self, block);
     return;
   }
-  reinterpret_cast<InputFn>(kOrigInput)(self, in);
+  reinterpret_cast<InputFn>(ss_addr(kOrigInput))(self, in);
 }
 
 bool Wanted() {
@@ -193,22 +193,28 @@ DWORD WINAPI Worker(LPVOID) {
   }
   const uint32_t bar = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&BarHook));
   const uint32_t input = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&InputHook));
+  const uintptr_t vt = ss_addr(kVt);
+  const uintptr_t slot_bar = vt + 18 * 4, slot_in = vt + 11 * 4;
+  const uint32_t orig_s0 = static_cast<uint32_t>(ss_addr(kOrigSlot0));
+  const uint32_t orig_s1 = static_cast<uint32_t>(ss_addr(kOrigSlot1));
+  const uint32_t orig_bar = static_cast<uint32_t>(ss_addr(kOrigBar));
+  const uint32_t orig_in = static_cast<uint32_t>(ss_addr(kOrigInput));
   // The vtable is there once the image is unpacked: wait for its known neighbours, then check our two words.
   for (int i = 0; i < 240; ++i) {
-    if (Rd(kVt) == kOrigSlot0 && Rd(kVt + 4) == kOrigSlot1) {
-      const uint32_t cur_bar = Rd(kSlotBar), cur_in = Rd(kSlotInput);
-      if (cur_bar != kOrigBar || cur_in != kOrigInput) {
+    if (Rd(vt) == orig_s0 && Rd(vt + 4) == orig_s1) {
+      const uint32_t cur_bar = Rd(slot_bar), cur_in = Rd(slot_in);
+      if (cur_bar != orig_bar || cur_in != orig_in) {
         ss_log("[options] FE_options' slots 18 / 11 hold %08x / %08x, not the known build's; no prompt on the Options screen", cur_bar,
                cur_in);
         return 0;
       }
-      if (!ss_write_word(reinterpret_cast<void*>(kSlotBar), bar) || !ss_write_word(reinterpret_cast<void*>(kSlotInput), input)) {
-        ss_write_word(reinterpret_cast<void*>(kSlotBar), kOrigBar);
+      if (!ss_write_word(reinterpret_cast<void*>(slot_bar), bar) || !ss_write_word(reinterpret_cast<void*>(slot_in), input)) {
+        ss_write_word(reinterpret_cast<void*>(slot_bar), orig_bar);
         ss_log("[options] cannot write FE_options' vtable (error %lu); no prompt on the Options screen", GetLastError());
         return 0;
       }
       ss_log("[options] Options screen: Y prompt '%s' (language %d) opens PC SETTINGS; prompt bar (%p) and input (%p) wrapped", Label(),
-             *reinterpret_cast<const volatile int*>(kLanguage), reinterpret_cast<void*>(kSlotBar), reinterpret_cast<void*>(kSlotInput));
+             *reinterpret_cast<const volatile int*>(ss_addr(kLanguage)), reinterpret_cast<void*>(slot_bar), reinterpret_cast<void*>(slot_in));
       return 0;
     }
     Sleep(250);

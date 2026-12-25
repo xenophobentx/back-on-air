@@ -56,34 +56,35 @@ HHOOK StandIn() { return reinterpret_cast<HHOOK>(&g_stand_in_tag); }
 volatile LONG g_said = 0;
 
 HHOOK WINAPI HkSetWindowsHookExA(int id, HOOKPROC proc, HINSTANCE mod, DWORD thread) {
-  if (id == WH_KEYBOARD_LL && reinterpret_cast<uintptr_t>(proc) == kGameHookProc) {
+  if (id == WH_KEYBOARD_LL && reinterpret_cast<uintptr_t>(proc) == ss_addr(kGameHookProc)) {
     if (!InterlockedExchange(&g_said, 1))
       ss_log("[kbhook] skipped: the game's system-wide keyboard hook (WH_KEYBOARD_LL, procedure 0x%X) is not "
              "installed; other programs' keys no longer go through the game's thread, the Windows key and Alt+Tab "
              "work in front of it",
-             static_cast<unsigned>(kGameHookProc));
+             static_cast<unsigned>(ss_addr(kGameHookProc)));
     return StandIn();
   }
   return g_real(id, proc, mod, thread);
 }
 
-uintptr_t GameHook() { return *reinterpret_cast<const volatile uintptr_t*>(kGameHook); }
+uintptr_t GameHook() { return *reinterpret_cast<const volatile uintptr_t*>(ss_addr(kGameHook)); }
 
 // Takes the import slot when it holds user32's function. -> true when the game's calls now come here.
 bool TakeSlot() {
   HMODULE u = GetModuleHandleA("user32.dll");
   const uintptr_t real = u ? reinterpret_cast<uintptr_t>(GetProcAddress(u, "SetWindowsHookExA")) : 0;
-  const uintptr_t cur = *reinterpret_cast<const volatile uintptr_t*>(kIatSetWindowsHookExA);
+  const uintptr_t slot = ss_addr(kIatSetWindowsHookExA);
+  const uintptr_t cur = *reinterpret_cast<const volatile uintptr_t*>(slot);
   if (!real || cur != real) {
     ss_log("[kbhook] the game's SetWindowsHookExA import slot 0x%X holds %08lx, not user32's %08lx: left alone",
-           static_cast<unsigned>(kIatSetWindowsHookExA), static_cast<unsigned long>(cur),
+           static_cast<unsigned>(slot), static_cast<unsigned long>(cur),
            static_cast<unsigned long>(real));
     return false;
   }
   g_real = reinterpret_cast<SetWindowsHookExAFn>(real);
-  if (!ss_write_word(reinterpret_cast<void*>(kIatSetWindowsHookExA), reinterpret_cast<uintptr_t>(&HkSetWindowsHookExA))) {
+  if (!ss_write_word(reinterpret_cast<void*>(slot), reinterpret_cast<uintptr_t>(&HkSetWindowsHookExA))) {
     ss_log("[kbhook] cannot write the game's SetWindowsHookExA import slot 0x%X: left alone",
-           static_cast<unsigned>(kIatSetWindowsHookExA));
+           static_cast<unsigned>(slot));
     return false;
   }
   return true;

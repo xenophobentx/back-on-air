@@ -73,15 +73,16 @@ bool CheckBuild() {
   static const uint8_t mul[] = {0xF3, 0x0F, 0x59, 0x25, 0x94, 0x84, 0xBB, 0x00};  // 0x4C7CD9 mulss xmm4, [0xBB8494]
   static const uint8_t fild[] = {0xDB, 0x87, 0xB0, 0x02, 0x00, 0x00};               // 0x4C9E18 fild [edi+0x2B0]
   static const uint8_t fmul[] = {0xD8, 0x8F, 0x18, 0x02, 0x00, 0x00};               // 0x4C9E34 fmul [edi+0x218]
-  return Readable(0x4C7CD9, 8) && !memcmp(reinterpret_cast<const void*>(0x4C7CD9), mul, 8) &&
-         !memcmp(reinterpret_cast<const void*>(0x4C9E18), fild, 6) && !memcmp(reinterpret_cast<const void*>(0x4C9E34), fmul, 6) &&
-         Readable(kMarkerConst, 4) && Rd(kMarkerConst) == kMarkerConstOrig && Rd(kTweakMin) == U(0.525f) && Rd(kTweakMax) == U(1.5f);
+  const uintptr_t mc = ss_addr(kMarkerConst);
+  return Readable(ss_addr(0x4C7CD9), 8) && ss_sig_match(0x4C7CD9, mul, 8) &&
+         ss_sig_match(0x4C9E18, fild, 6) && ss_sig_match(0x4C9E34, fmul, 6) &&
+         Readable(mc, 4) && Rd(mc) == kMarkerConstOrig && Rd(ss_addr(kTweakMin)) == U(0.525f) && Rd(ss_addr(kTweakMax)) == U(1.5f);
 }
 
 // The renderer lives as long as the game: its object is checked once (no VirtualQuery a frame).
 int BackBufferWidth() {
   static uintptr_t checked = 0;
-  const uintptr_t r = Rd(kRenderer);
+  const uintptr_t r = Rd(ss_addr(kRenderer));
   if (!r) return 0;
   if (r != checked) {
     if (!Readable(r + kRendererBufW, 4)) return 0;
@@ -113,11 +114,12 @@ void ss_ppicon_present() {
         return;
       }
     }
+    const uintptr_t mc = ss_addr(kMarkerConst);
     const uint32_t want = U(static_cast<float>(2.25 / s));
-    if (Rd(kMarkerConst) != g_const_bits || !ss_write_word(reinterpret_cast<void*>(kMarkerConst), want)) {
+    if (Rd(mc) != g_const_bits || !ss_write_word(reinterpret_cast<void*>(mc), want)) {
       g_failed = true;
       ss_log("[ppicon] cannot write the marker constant at %p (holds 0x%08X); the Power Play icons keep the game's size",
-             reinterpret_cast<void*>(kMarkerConst), Rd(kMarkerConst));
+             reinterpret_cast<void*>(mc), Rd(mc));
       return;
     }
     g_const_bits = want;
@@ -128,10 +130,10 @@ void ss_ppicon_present() {
   // long before an icon can show).
   static unsigned n = 0;
   if (++n & 31) return;
-  const uintptr_t owner = Rd(kHudOwner);
+  const uintptr_t owner = Rd(ss_addr(kHudOwner));
   if (!owner) return;
   const uintptr_t hud = owner + kHudInOwner;
-  if (!Readable(hud, kHudMax + 4) || !Readable(hud + kHudW, 4) || Rd(hud) != kHudVt) return;
+  if (!Readable(hud, kHudMax + 4) || !Readable(hud + kHudW, 4) || Rd(hud) != ss_addr(kHudVt)) return;
   const uint32_t min_bits = Rd(hud + kHudMin), max_bits = Rd(hud + kHudMax);
   if (hud == g_hud_done && min_bits == g_min_bits && max_bits == g_max_bits) return;  // already ours
   const int w = static_cast<int>(Rd(hud + kHudW));

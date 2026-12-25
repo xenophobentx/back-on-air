@@ -212,10 +212,11 @@ bool RewriteHostString() {
     ss_log("[online] the data fallback needs an address and online_server %s did not resolve", g_host.c_str());
     return false;
   }
+  const uintptr_t host_va = ss_addr(kLiveHostString);
   MEMORY_BASIC_INFORMATION mbi{};
-  auto s = reinterpret_cast<const char*>(kLiveHostString);
+  auto s = reinterpret_cast<const char*>(host_va);
   if (!SS_VQ(s, &mbi, sizeof mbi) || mbi.State != MEM_COMMIT || memcmp(s, kLiveHost, sizeof kLiveHost)) {
-    ss_log("[online] 0x%X does not hold \"%s\": not the known build, nothing written", static_cast<unsigned>(kLiveHostString),
+    ss_log("[online] 0x%X does not hold \"%s\": not the known build, nothing written", static_cast<unsigned>(host_va),
            kLiveHost);
     return false;
   }
@@ -226,10 +227,10 @@ bool RewriteHostString() {
   for (int i = 0; i < 28; i += 4) {
     uint32_t w;
     memcpy(&w, buf + i, 4);
-    if (!ss_write_word(reinterpret_cast<void*>(kLiveHostString + i), w)) return false;
+    if (!ss_write_word(reinterpret_cast<void*>(host_va + i), w)) return false;
   }
   ss_log("[online] data fallback: the host name at 0x%X now reads \"%s\" (lookups are not logged in this mode)",
-         static_cast<unsigned>(kLiveHostString), buf);
+         static_cast<unsigned>(host_va), buf);
   return true;
 }
 
@@ -313,7 +314,7 @@ DWORD WINAPI ProbeThread(LPVOID) {
   char last[400] = {0};
   for (;;) {
     Sleep(500);
-    const uint32_t nm = Peek(0xD64E18), nz = Peek(0xD986DC), gm = Peek(0xD6F830), os = Peek(0xD98614);
+    const uint32_t nm = Peek(ss_addr(0xD64E18)), nz = Peek(ss_addr(0xD986DC)), gm = Peek(ss_addr(0xD6F830)), os = Peek(ss_addr(0xD98614));
     uint32_t inv = 0, inv4 = 0, rs = 0, rsf = 0, ps = 0, gs = 0, rm = 0, rmst = 0, nzs = 0, nzb = 0, rk = 0, pv = 0;
     if (Valid(nm)) {
       inv = Peek(nm + 0x30);

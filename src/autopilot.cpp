@@ -74,7 +74,7 @@ bool On(const char* key) {
 // Player one's component (family index at the global idx), 0 when anything does not look right.
 uintptr_t Component(uintptr_t world, uintptr_t comps, uintptr_t idx_global) {
   (void)world;
-  const uint32_t idx = U32(idx_global);
+  const uint32_t idx = U32(ss_addr(idx_global));
   if (!comps || idx > 256) return 0;
   return U32(comps + 4 + 4 * idx);
 }
@@ -94,7 +94,7 @@ bool g_pp_said = false;
 volatile float g_pp_shot_at = -1;  // autopilot_powerplay_shots: a back-buffer capture 1.5 s after the first requests
 
 float* PpBar(uintptr_t e) {
-  const uint32_t idx = U32(kPpBarIdx);
+  const uint32_t idx = U32(ss_addr(kPpBarIdx));
   const uintptr_t c = idx < 256 ? U32(e + 0xA4 + 4 * idx) : 0;
   const uintptr_t st = c ? U32(c + 0x2C) : 0;
   float v;
@@ -103,11 +103,11 @@ float* PpBar(uintptr_t e) {
 
 void PpTry(void* self) {
   const uintptr_t lg = reinterpret_cast<uintptr_t>(self);
-  if (U32(lg) != kPpLogicVt) return;
+  if (U32(lg) != ss_addr(kPpLogicVt)) return;
   const uintptr_t e = U32(lg + 0x30);
   if (!e || U32(e + 0x118) != 0 || U32(lg + 0x38) == 2) return;
   if (g_pp_wait > 0) { --g_pp_wait; return; }
-  const uint32_t sidx = U32(kPpSnapIdx);
+  const uint32_t sidx = U32(ss_addr(kPpSnapIdx));
   const uintptr_t comp = sidx < 256 ? U32(e + 0x80 + 4 * sidx) : 0;
   const uintptr_t snap = comp ? U32(comp + 8) : 0;
   float* bar = PpBar(e);
@@ -120,11 +120,11 @@ void PpTry(void* self) {
     const uintptr_t cand = block + i * kPpCand;
     uint16_t level = 0;
     if (!Get(cand + kPpLevel, &level, 2) || level < 1 || level > 3) continue;
-    if (!U8(kPpAllowed + 8 * (level - 1)) || !U8(kPpOnAll) || !U8(level == 1 ? kPpOnL1 : kPpOnL2)) continue;
-    const int cost = static_cast<int>(U32(kPpCost + 8 * (level - 1)));
+    if (!U8(ss_addr(kPpAllowed) + 8 * (level - 1)) || !U8(ss_addr(kPpOnAll)) || !U8(ss_addr(level == 1 ? kPpOnL1 : kPpOnL2))) continue;
+    const int cost = static_cast<int>(U32(ss_addr(kPpCost) + 8 * (level - 1)));
     if (cost <= 0 || cost > 100 || *bar + 0.01f < static_cast<float>(cost)) continue;
     const float before = *bar;
-    if (!reinterpret_cast<PpRequestFn>(kPpRequest)(self, reinterpret_cast<const void*>(cand))) continue;
+    if (!reinterpret_cast<PpRequestFn>(ss_addr(kPpRequest))(self, reinterpret_cast<const void*>(cand))) continue;
     *bar = before - static_cast<float>(cost) < 0 ? 0.0f : before - static_cast<float>(cost);
     const LONG k = InterlockedIncrement(&g_pp_fired);
     ss_log("[autopilot] power play %ld: level %u (cost %d, bar %.0f -> %.0f) at %.2f s", k, level, cost, before, *bar,
@@ -136,13 +136,18 @@ void PpTry(void* self) {
 }
 
 void __fastcall PpUpdate(void* self, void*, uint32_t a) {
-  reinterpret_cast<PpUpdateFn>(kPpUpdate)(self, a);
+  reinterpret_cast<PpUpdateFn>(ss_addr(kPpUpdate))(self, a);
   if (g_pp_live) PpTry(self);
 }
 
 bool PpInstall() {
+  if (!ss_addr_known(kPpRequest)) {
+    ss_log("[autopilot] power plays: request address not mapped for this build: none fired");
+    return false;
+  }
   uintptr_t prev = 0;
-  if (U32(kPpSlot) != kPpUpdate || !ss_write_word(reinterpret_cast<void*>(kPpSlot), reinterpret_cast<uintptr_t>(&PpUpdate), &prev)) {
+  const uintptr_t slot = ss_addr(kPpSlot);
+  if (U32(slot) != ss_addr(kPpUpdate) || !ss_write_word(reinterpret_cast<void*>(slot), reinterpret_cast<uintptr_t>(&PpUpdate), &prev)) {
     ss_log("[autopilot] power plays: the logic's update slot 0xBA796C is not the known one: none fired");
     return false;
   }
@@ -167,15 +172,16 @@ DWORD WINAPI Thread(void*) {
       ss_log("[autopilot] game state %d -> %d", state, static_cast<int>(ss_game_state));
       state = ss_game_state;
     }
-    if (U8(kAiControlPlayer) != 1) Put8(kAiControlPlayer, 1);
-    const uintptr_t race = U32(kRaceRun);
+    const uintptr_t ai_ctl = ss_addr(kAiControlPlayer);
+    if (U8(ai_ctl) != 1) Put8(ai_ctl, 1);
+    const uintptr_t race = U32(ss_addr(kRaceRun));
     g_pp_live = r.engaged && !r.finished && r.race == race;
     if (race != r.race) {
       if (r.race && r.engaged && !r.finished) ss_log("[autopilot] race left before the finish (lap %d/%d, place %d)", r.lap, r.laps, r.place);
       r = Race();
       r.race = race;
     }
-    if (!race || U32(U32(race + kRaceAiMgr)) != kAiMgrVt) continue;
+    if (!race || U32(U32(race + kRaceAiMgr)) != ss_addr(kAiMgrVt)) continue;
     const uintptr_t world = U32(race + kRaceWorld), settings = U32(race + kRaceSettings);
     float clock = 0;
     if (!world || !settings || !Get(world + kWorldClock, &clock, 4)) continue;
@@ -233,8 +239,8 @@ DWORD WINAPI Thread(void*) {
 bool KnownBuild() {
   char name[30] = {};
   uint8_t code[sizeof kAiControlReadSig] = {};
-  return Get(kAiControlName, name, sizeof name - 1) && strcmp(name, "game_setup/ai_control_player") == 0 &&
-         Get(kAiControlRead, code, sizeof code) && memcmp(code, kAiControlReadSig, sizeof code) == 0;
+  return Get(ss_addr(kAiControlName), name, sizeof name - 1) && strcmp(name, "game_setup/ai_control_player") == 0 &&
+         Get(ss_addr(kAiControlRead), code, sizeof code) && ss_sig_match(kAiControlRead, kAiControlReadSig, sizeof code);
 }
 
 DWORD WINAPI Start(void*) {

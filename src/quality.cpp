@@ -258,7 +258,7 @@ long __stdcall SetTextureHook(void* dev, DWORD stage, IDirect3DBaseTexture9* tex
 // waits until that slot is already ours, or until the device has existed for 3 s (fps = 30 never hooks it).
 void InstallSamplerHook() {
   static DWORD device_seen = 0;
-  uintptr_t r = Rd(kRenderer);
+  uintptr_t r = Rd(ss_addr(kRenderer));
   if (!r || !Readable(r + kRendererDevice, 4)) return;
   uintptr_t dev = Rd(r + kRendererDevice);
   if (!dev || !Readable(dev, 4)) return;
@@ -459,8 +459,8 @@ bool g_map_off = false;  // visibility_lists = off
 void Add(uintptr_t va, uintptr_t site, const char* name, bool is_int, Rule rule, double arg) {
   if (g_ntun >= 24) return;
   Tunable& t = g_tun[g_ntun++];
-  t.va = va;
-  t.site = site;
+  t.va = ss_addr(va);
+  t.site = ss_addr(site);
   t.name = name;
   t.is_int = is_int;
   t.rule = rule;
@@ -470,6 +470,8 @@ void Add(uintptr_t va, uintptr_t site, const char* name, bool is_int, Rule rule,
 // The tweak registration pushes the address (68 imm32) and stores the tweak handle at address + 4 once it has run:
 // the build is the known one and the game's static initialisers (after the protector unpacked the image) are done.
 bool Registered(uintptr_t va, uintptr_t site) {
+  va = ss_addr(va);
+  site = ss_addr(site);
   if (!Readable(site, 5) || !Readable(va, 8)) return false;
   const uint8_t* p = reinterpret_cast<const uint8_t*>(site);
   uint32_t imm;
@@ -520,13 +522,13 @@ void ApplyTunables() {
     changed += changed.empty() ? "" : ", ";
     changed += std::string(t.name) + " " + Show(t, cur) + (want != cur ? " -> " + Show(t, want) : "");
   }
-  if (g_caps_off && *reinterpret_cast<volatile uint8_t*>(kNoVisibilityCaps) == 0) {
-    Wr(kNoVisibilityCaps, Rd(kNoVisibilityCaps) | 1);  // a bool tweak: one byte, in a word of its own
+  if (g_caps_off && *reinterpret_cast<volatile uint8_t*>(ss_addr(kNoVisibilityCaps)) == 0) {
+    Wr(ss_addr(kNoVisibilityCaps), Rd(ss_addr(kNoVisibilityCaps)) | 1);  // a bool tweak: one byte, in a word of its own
     if (lines < 60) changed += changed.empty() ? "visibility map LOD caps off" : ", visibility map LOD caps off";
   }
   if (!changed.empty() && lines < 60) {
     ++lines;
-    ss_log("[detail] the game's values (re)loaded: %s (quality level %u)", changed.c_str(), Rd(kQuality));
+    ss_log("[detail] the game's values (re)loaded: %s (quality level %u)", changed.c_str(), Rd(ss_addr(kQuality)));
   }
 }
 
@@ -564,7 +566,7 @@ float FirstSplitWeight(float w, float range, float factor, int n) {
 template <int K>
 void __attribute__((thiscall, force_align_arg_pointer)) CsmFitHook(void* self, uint32_t arg) {
   const CsmClass& c = kCsm[K];
-  const CsmFitFn fit = reinterpret_cast<CsmFitFn>(c.fit);
+  const CsmFitFn fit = reinterpret_cast<CsmFitFn>(ss_addr(c.fit));
   char* o = static_cast<char*>(self);
   float range, weight;
   int32_t n;
@@ -588,7 +590,7 @@ void __attribute__((thiscall, force_align_arg_pointer)) CsmFitHook(void* self, u
     memcpy(s, o + c.splits, sizeof(float) * static_cast<size_t>(n + 1));
     ss_log("[detail] sun shadow (class %d, quality level %u): %d cascades over %g m (the title's %g m), split weight %g for "
            "the fit instead of %g: splits at %.1f / %.1f / %.1f / %.1f m",
-           K, Rd(kQuality), n, range, range / factor, fit_weight, weight, s[1], s[2], s[3], s[4]);
+           K, Rd(ss_addr(kQuality)), n, range, range / factor, fit_weight, weight, s[1], s[2], s[3], s[4]);
   }
 }
 
@@ -599,7 +601,7 @@ uint32_t __attribute__((thiscall, force_align_arg_pointer)) CsmCompareHook(void*
   memcpy(copy, record, sizeof copy);
   copy[1] = FromFloat(AsFloat(copy[1]) * g_shadow_factor);
   copy[2] = FromFloat(AsFloat(copy[2]) * g_shadow_factor);
-  return reinterpret_cast<CsmRecordFn>(kCsm[K].compare)(self, copy);
+  return reinterpret_cast<CsmRecordFn>(ss_addr(kCsm[K].compare))(self, copy);
 }
 
 // The set-up record (built at 0x88A52E): +0x14 range, +0x18 fadeout (0x40 bytes).
@@ -609,20 +611,24 @@ uint32_t __attribute__((thiscall, force_align_arg_pointer)) CsmSetupHook(void* s
   memcpy(copy, record, sizeof copy);
   copy[5] = FromFloat(AsFloat(copy[5]) * g_shadow_factor);
   copy[6] = FromFloat(AsFloat(copy[6]) * g_shadow_factor);
-  return reinterpret_cast<CsmRecordFn>(kCsm[K].setup)(self, copy);
+  return reinterpret_cast<CsmRecordFn>(ss_addr(kCsm[K].setup))(self, copy);
 }
 
 // One class's three slots, all or none (its compare and set-up must agree), once they hold the known functions.
 bool HookCsm(int k, uintptr_t fit, uintptr_t setup, uintptr_t compare) {
   const CsmClass& c = kCsm[k];
-  if (!Readable(c.fit_slot, 0x14) || Rd(c.fit_slot) != c.fit || Rd(c.setup_slot) != c.setup || Rd(c.compare_slot) != c.compare)
+  const uintptr_t fit_slot = ss_addr(c.fit_slot), setup_slot = ss_addr(c.setup_slot), cmp_slot = ss_addr(c.compare_slot);
+  const uint32_t fit_fn = static_cast<uint32_t>(ss_addr(c.fit));
+  const uint32_t setup_fn = static_cast<uint32_t>(ss_addr(c.setup));
+  const uint32_t cmp_fn = static_cast<uint32_t>(ss_addr(c.compare));
+  if (!Readable(fit_slot, 0x14) || Rd(fit_slot) != fit_fn || Rd(setup_slot) != setup_fn || Rd(cmp_slot) != cmp_fn)
     return false;
-  if (!Wr(c.compare_slot, static_cast<uint32_t>(compare))) return false;
-  if (!Wr(c.setup_slot, static_cast<uint32_t>(setup))) {
-    Wr(c.compare_slot, static_cast<uint32_t>(c.compare));
+  if (!Wr(cmp_slot, static_cast<uint32_t>(compare))) return false;
+  if (!Wr(setup_slot, static_cast<uint32_t>(setup))) {
+    Wr(cmp_slot, cmp_fn);
     return false;
   }
-  Wr(c.fit_slot, static_cast<uint32_t>(fit));
+  Wr(fit_slot, static_cast<uint32_t>(fit));
   return true;
 }
 
@@ -662,7 +668,7 @@ void PropsPresent() {
   static float last_pos[3];
   static LARGE_INTEGER freq = {};
   static int lines = 0;
-  const uintptr_t table = Rd(kPropBoxes), game = Rd(kPropGame);
+  const uintptr_t table = Rd(ss_addr(kPropBoxes)), game = Rd(ss_addr(kPropGame));
   if (!table || !Readable(table + 0x10, 0xC) || !game || !Readable(game + 0x28, 4)) return;
   const uintptr_t env = Rd(game + 0x28);
   if (!env || !Readable(env + 0x65C + 0x10, 12)) return;
@@ -680,8 +686,8 @@ void PropsPresent() {
   double moved = 0;
   for (int i = 0; i < 3; ++i) moved += (pos[i] - asked_pos[i]) * (pos[i] - asked_pos[i]);
   if (title < 0 || now - asked >= 1.0 / 60.0 - 0.002 || now < asked || moved > 25.0) {
-    if (!Wr(kPropForce, FromFloat(-1.0f))) return;
-    title = reinterpret_cast<PropDistanceFn>(kPropDistance)(reinterpret_cast<void*>(table), pos);
+    if (!Wr(ss_addr(kPropForce), FromFloat(-1.0f))) return;
+    title = reinterpret_cast<PropDistanceFn>(ss_addr(kPropDistance))(reinterpret_cast<void*>(table), pos);
     asked = now;
     memcpy(asked_pos, pos, 12);
   }
@@ -701,7 +707,7 @@ void PropsPresent() {
   }
   memcpy(last_pos, pos, 12);
   last_time = now;
-  Wr(kPropForce, FromFloat(static_cast<float>(cur)));
+  Wr(ss_addr(kPropForce), FromFloat(static_cast<float>(cur)));
   if (title != said_title && lines < 40) {
     ++lines;
     ss_log("[detail] props: the camera's box says %g m (was %g m); drawn to %.0f m, on its way to %.0f m", title, said_title, cur,
@@ -796,8 +802,8 @@ DWORD WINAPI QualityWorker(LPVOID) {
   if (props) {
     const DWORD p0 = GetTickCount();
     while (!Registered(kPropForce, kPropForceSite) && GetTickCount() - p0 < 180000) Sleep(50);
-    if (Registered(kPropForce, kPropForceSite) && Readable(kPropDistance, sizeof kPropDistanceSig) &&
-        memcmp(reinterpret_cast<const void*>(kPropDistance), kPropDistanceSig, sizeof kPropDistanceSig) == 0) {
+    if (Registered(kPropForce, kPropForceSite) && Readable(ss_addr(kPropDistance), sizeof kPropDistanceSig) &&
+        ss_sig_match(kPropDistance, kPropDistanceSig, sizeof kPropDistanceSig)) {
       g_props_factor = g_draw_distance;
       g_props = 1;
       ss_log("[detail] props: their draw distance x%.2f, moved at %.0f m/s at most (the force tweak, from the present hook)",
@@ -809,7 +815,9 @@ DWORD WINAPI QualityWorker(LPVOID) {
   if (shadow != 1.0) {
     // The image unpacked: the slots hold the known functions (reads only until then).
     const DWORD s0 = GetTickCount();
-    while (!(Readable(kCsm[0].fit_slot, 4) && Rd(kCsm[0].fit_slot) == kCsm[0].fit) && GetTickCount() - s0 < 180000) Sleep(50);
+    const uintptr_t csm0_fit_slot = ss_addr(kCsm[0].fit_slot);
+    const uint32_t csm0_fit = static_cast<uint32_t>(ss_addr(kCsm[0].fit));
+    while (!(Readable(csm0_fit_slot, 4) && Rd(csm0_fit_slot) == csm0_fit) && GetTickCount() - s0 < 180000) Sleep(50);
     g_shadow_factor = static_cast<float>(shadow);  // first: a wrapper may run as soon as its slot is written
 #define SS_CSM(K)                                                                 \
   HookCsm(K, reinterpret_cast<uintptr_t>(&CsmFitHook<K>), reinterpret_cast<uintptr_t>(&CsmSetupHook<K>), \
@@ -880,7 +888,7 @@ void ss_quality_scene_end(void* device) {
 // picture.cpp's motion blur wrapper (render thread), around the game's pass: false when the hook is not in.
 bool ss_quality_edge_clamp(bool on) {
   if (!g_sampler_orig || on == g_edge_clamp) return g_sampler_orig != nullptr;
-  const uintptr_t r = Rd(kRenderer);
+  const uintptr_t r = Rd(ss_addr(kRenderer));
   IDirect3DDevice9* d = r ? reinterpret_cast<IDirect3DDevice9*>(Rd(r + kRendererDevice)) : nullptr;
   if (!d) return false;
   for (DWORD s = 0; s < 8; ++s)

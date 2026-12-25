@@ -56,7 +56,7 @@ namespace {
 
 constexpr uintptr_t kOnlineSetup = 0xD98614;
 constexpr uintptr_t kGetOnlineSetup = 0xA286E0;
-constexpr uintptr_t kSetLogin = 0xA25A10, kSetPassword = 0xA25A20;
+constexpr uintptr_t kSetString = 0x5A2710, kSetPassword = 0xA25A20;
 constexpr uintptr_t kMainSlotUpdate = 0xBB0F58;
 constexpr uint32_t kOrigMainUpdate = 0x47F460;
 constexpr uintptr_t kCreateCallback = 0x47E770;
@@ -436,20 +436,22 @@ void ENTRY_THIS MainMenuUpdate(void* self, float dt) {
   const bool ready = g_ready && !g_id.name.empty();
   uint32_t before = s ? Rd(s + 0x90) : 0;
   if (ready && before == 2) {
-    uintptr_t os = Rd(kOnlineSetup);
-    if (!os) os = reinterpret_cast<uintptr_t>(reinterpret_cast<GetFn>(kGetOnlineSetup)());
+    uintptr_t os = Rd(ss_addr(kOnlineSetup));
+    if (!os) os = reinterpret_cast<uintptr_t>(reinterpret_cast<GetFn>(ss_addr(kGetOnlineSetup))());
     if (os && Rd(os + 0x21C) != 1 && Rd(os + 0x18) == 0 &&
         (!SameString(Rd(os + 0x10), g_id.name) || !SameString(Rd(os + 0x14), g_id.password))) {
-      reinterpret_cast<SetFn>(kSetLogin)(reinterpret_cast<void*>(os), g_id.name.c_str());
-      reinterpret_cast<SetFn>(kSetPassword)(reinterpret_cast<void*>(os), g_id.password.c_str());
+      // kSetLogin (0xA25A10 on EN) is a two-instruction thunk: add ecx, 0x10; jmp kSetString.
+      // Calling kSetString directly on (os + 0x10) works identically across builds.
+      reinterpret_cast<SetFn>(ss_addr(kSetString))(reinterpret_cast<void*>(os + 0x10), g_id.name.c_str());
+      reinterpret_cast<SetFn>(ss_addr(kSetPassword))(reinterpret_cast<void*>(os), g_id.password.c_str());
       if (!g_put_logged) ss_log("[online] sign-in name and password put in place for the ONLINE menu");
       g_put_logged = true;
     }
   }
-  reinterpret_cast<UpdateFn>(kOrigMainUpdate)(self, dt);
+  reinterpret_cast<UpdateFn>(ss_addr(kOrigMainUpdate))(self, dt);
   if (!ready || !s) return;
   const uint32_t after = Rd(s + 0x90);
-  const uintptr_t os = Rd(kOnlineSetup);
+  const uintptr_t os = Rd(ss_addr(kOnlineSetup));
   if (!os) return;
   if (before == 4 && after == 2 && Rd(os + 0x148) == kErrNoAccount && Rd(os + 0x18) == 0 &&
       SameString(Rd(os + 0x10), g_id.name) && g_confirms < 3) {
@@ -471,7 +473,7 @@ void ENTRY_THIS MainMenuUpdate(void* self, float dt) {
            Rd(os + 0x148));
   }
   if (!g_confirm_at) return;
-  const uintptr_t pq = Rd(kPopups);
+  const uintptr_t pq = Rd(ss_addr(kPopups));
   const int level = pq ? static_cast<int>(Rd(pq + 0x4C)) : -1;
   if (after != 2 || level < 0) {  // the player answered it, or it went away
     g_confirm_at = 0;
@@ -480,17 +482,19 @@ void ENTRY_THIS MainMenuUpdate(void* self, float dt) {
   if (GetTickCount() - g_confirm_at < 300) return;  // let the box come up first
   g_confirm_at = 0;
   ++g_confirms;
-  reinterpret_cast<CallbackFn>(kCreateCallback)(0x10001);
+  reinterpret_cast<CallbackFn>(ss_addr(kCreateCallback))(0x10001);
   ss_log("[online] create-account question answered (continue): the game makes the account and signs in");
 }
 
 bool HookMainMenu() {
+  const uintptr_t slot = ss_addr(kMainSlotUpdate);
+  const uint32_t orig_upd = static_cast<uint32_t>(ss_addr(kOrigMainUpdate));
   for (int i = 0; i < 600; ++i) {
     MEMORY_BASIC_INFORMATION mi;
-    if (SS_VQ(reinterpret_cast<const void*>(kMainSlotUpdate), &mi, sizeof mi) && mi.State == MEM_COMMIT &&
+    if (SS_VQ(reinterpret_cast<const void*>(slot), &mi, sizeof mi) && mi.State == MEM_COMMIT &&
         !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && mi.Protect) {
-      const uint32_t cur = Rd(kMainSlotUpdate);
-      if (cur != kOrigMainUpdate) {
+      const uint32_t cur = Rd(slot);
+      if (cur != orig_upd) {
         if (i < 599) {  // the image may still be unpacking
           Sleep(100);
           continue;
@@ -499,7 +503,7 @@ bool HookMainMenu() {
         return false;
       }
       const uint32_t hook = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&MainMenuUpdate));
-      if (!ss_write_word(reinterpret_cast<void*>(kMainSlotUpdate), hook)) {
+      if (!ss_write_word(reinterpret_cast<void*>(slot), hook)) {
         ss_log("[online] cannot write the main menu's vtable (error %lu): automatic sign-in off", GetLastError());
         return false;
       }

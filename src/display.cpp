@@ -278,7 +278,7 @@ ULONG Marker::Release() {
 void* GameCaller(void* direct) {
   void* frames[12];
   USHORT n = CaptureStackBackTrace(1, 12, frames, nullptr);
-  const uintptr_t lo = 0x401000, hi = 0xB9B000;  // the game's code section
+  const uintptr_t lo = 0x401000, hi = ss_addr(0xB9B000);  // the game's code section
   for (USHORT i = 0; i < n; ++i) {
     const uintptr_t a = reinterpret_cast<uintptr_t>(frames[i]);
     if (a >= lo && a < hi) return frames[i];
@@ -649,6 +649,7 @@ constexpr uintptr_t kWindowObj = 0xD646B4;  // the app window object; HWND at +0
 // One dword of the game's writable data behind a pointer (0 when unreadable). Read only.
 uintptr_t Field(uintptr_t global, uintptr_t off) {
   if (reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr)) != 0x400000) return 0;
+  global = ss_addr(global);
   if (!Readable(reinterpret_cast<void*>(global), 4)) return 0;
   const uintptr_t o = *reinterpret_cast<volatile uintptr_t*>(global);
   if (!o || !Readable(reinterpret_cast<void*>(o + off), 4)) return 0;

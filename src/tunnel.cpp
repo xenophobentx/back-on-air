@@ -592,22 +592,24 @@ Slot g_slots[] = {
 // when it holds ws2_32's function, or one of the exe's own forwarders above its sections; never anything else.
 // -> 1 hooked, 0 not filled yet, -1 holds something unknown.
 int TryHook(Slot& s) {
-  const uintptr_t cur = *reinterpret_cast<volatile uintptr_t*>(s.iat);
+  const uintptr_t iat = ss_addr(s.iat);
+  const uintptr_t img_end = ss_addr(kImageSectionsEnd);
+  const uintptr_t cur = *reinterpret_cast<volatile uintptr_t*>(iat);
   if (cur == s.hook) return 1;
-  if (cur < 0x10000 || (cur >= 0x400000 && cur < kImageSectionsEnd)) return 0;
+  if (cur < 0x10000 || (cur >= 0x400000 && cur < img_end)) return 0;
   if ((cur & 0xFFFF0000u) == 0x80000000u) return 0;  // still the ordinal entry (sendto and recvfrom are imported by ordinal)
   HMODULE ws = GetModuleHandleA("ws2_32.dll"), owner = nullptr;
   const uintptr_t want = ws ? reinterpret_cast<uintptr_t>(GetProcAddress(ws, s.name)) : 0;
   GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                      reinterpret_cast<LPCSTR>(cur), &owner);
-  const bool forwarder = cur >= kImageSectionsEnd && owner == GetModuleHandleA(nullptr);
+  const bool forwarder = cur >= img_end && owner == GetModuleHandleA(nullptr);
   if (cur != want && owner != ws && !forwarder) {
-    ss_log("[relay] the %s import slot %08X holds %p (not ws2_32's): left alone, no tunnel", s.name, unsigned(s.iat),
+    ss_log("[relay] the %s import slot %08X holds %p (not ws2_32's): left alone, no tunnel", s.name, unsigned(iat),
            reinterpret_cast<void*>(cur));
     return -1;
   }
   *reinterpret_cast<uintptr_t*>(s.original) = cur;
-  if (!ss_write_word(reinterpret_cast<void*>(s.iat), s.hook)) return -1;
+  if (!ss_write_word(reinterpret_cast<void*>(iat), s.hook)) return -1;
   s.done = true;
   return 1;
 }
@@ -627,10 +629,12 @@ constexpr int kIatQuietMs = 500, kIatWaitMs = 30000;
 // -> true when no entry still holds its import's name (an address in the image's sections) or ordinal; *hash then
 // sums the table so a change can be seen.
 bool IatFilled(uint32_t* hash) {
+  const uintptr_t beg = ss_addr(kIatBegin), end = beg + (kIatEnd - kIatBegin);
+  const uintptr_t img_end = ss_addr(kImageSectionsEnd);
   uint32_t h = 2166136261u;
-  for (uintptr_t a = kIatBegin; a < kIatEnd; a += 4) {
+  for (uintptr_t a = beg; a < end; a += 4) {
     const uintptr_t v = *reinterpret_cast<volatile uintptr_t*>(a);
-    if (v && (v < 0x10000 || (v >= 0x400000 && v < kImageSectionsEnd) || (v & 0xFFFF0000u) == 0x80000000u))
+    if (v && (v < 0x10000 || (v >= 0x400000 && v < img_end) || (v & 0xFFFF0000u) == 0x80000000u))
       return false;
     h = (h ^ uint32_t(v)) * 16777619u;
   }

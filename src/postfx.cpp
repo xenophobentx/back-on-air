@@ -82,10 +82,8 @@ constexpr uint32_t kRendererDevice = 0x578;
 constexpr uint32_t kRendererFrameSet = 0x4;    // frame buffer set; +0x64 its colour target object; +0x5C the surface
 constexpr uint32_t kFrameSetColour = 0x64, kTargetSurface = 0x5C;
 constexpr uintptr_t kGfxRendererVt = 0xBC93DC;  // AppGfx::cRenderer vtable (read-only data)
-constexpr uintptr_t kBeginDisplaySlot = kGfxRendererVt + 5 * 4;  // 0xBC93F0
-constexpr uint32_t kBeginDisplay = 0x535080;
-constexpr uintptr_t kSubmitMaskSlot = kGfxRendererVt + 26 * 4;   // BeginSubmitMask, checked as a second witness
-constexpr uint32_t kSubmitMask = 0x534630;
+constexpr uint32_t kBeginDisplay = 0x535080;    // slot 5 (0xBC93F0 on EN)
+constexpr uint32_t kSubmitMask = 0x534630;      // slot 26 (BeginSubmitMask, checked as a second witness)
 constexpr int kResetSlot = 16, kSetDepthSlot = 39, kEndSceneSlot = 42;
 // TAA: the viewport manager's cameras (aspect.cpp has the layout): V at +0xD8, P at +0x158, VP = V * P at +0x198
 // (row-major, row vectors, left-handed: P[2][3] = 1, so P[2][0] and P[2][1] move the picture in NDC; 0x50AAF0 leaves
@@ -135,14 +133,14 @@ bool Readable(uintptr_t p, size_t n) {
 }
 
 IDirect3DDevice9* GameDevice() {
-  const uintptr_t r = Rd(kRenderer);
+  const uintptr_t r = Rd(ss_addr(kRenderer));
   if (!r || !Readable(r + kRendererDevice, 4)) return nullptr;
   return reinterpret_cast<IDirect3DDevice9*>(Rd(r + kRendererDevice));
 }
 
 // The surface 0x50E400 copies to the back buffer (or presents itself): the frame's final colour target.
 IDirect3DSurface9* FinalSurface() {
-  const uintptr_t r = Rd(kRenderer);
+  const uintptr_t r = Rd(ss_addr(kRenderer));
   if (!r || !Readable(r + kRendererFrameSet, 4)) return nullptr;
   const uintptr_t set = Rd(r + kRendererFrameSet);
   if (!set || !Readable(set + kFrameSetColour, 4)) return nullptr;
@@ -1080,7 +1078,7 @@ void PredOffDue() {
 // The resolve reads the camera after the render (V, P) and reprojects through inverse(VP now) * VP last.
 using CamFn = void(__attribute__((thiscall)) *)(void*);
 
-bool Sig(uintptr_t va, const uint8_t* b, size_t n) { return Readable(va, n) && memcmp(reinterpret_cast<const void*>(va), b, n) == 0; }
+bool Sig(uintptr_t va, const uint8_t* b, size_t n) { return Readable(ss_addr(va), n) && ss_sig_match(va, b, n); }
 
 // The camera code the jitter and the reprojection rely on must be the known build's.
 bool TaaCodeOk() {
@@ -1108,7 +1106,7 @@ uintptr_t TaaCamera(const char** why) {
     *why = "the camera code is not the known build";
     return 0;
   }
-  const uintptr_t mgr = Rd(kViewMgr);
+  const uintptr_t mgr = Rd(ss_addr(kViewMgr));
   if (!mgr || !Readable(mgr, kViewCams + 2 * kCamSize)) {
     *why = "no viewport manager";
     return 0;
@@ -1377,7 +1375,7 @@ void TaaJitter() {
     for (int i = 0; i < 16; ++i) VP[i] = float(vp[i]);
     memcpy(reinterpret_cast<void*>(cam + kCamProj), P, sizeof P);
     memcpy(reinterpret_cast<void*>(cam + kCamViewProj), VP, sizeof VP);
-    reinterpret_cast<CamFn>(kCamPublish)(reinterpret_cast<void*>(cam));
+    reinterpret_cast<CamFn>(ss_addr(kCamPublish))(reinterpret_cast<void*>(cam));
     g_taa.jittered = cam_way && want;
     return;
   }
@@ -1856,7 +1854,8 @@ void __attribute__((thiscall, force_align_arg_pointer)) BeginDisplayHook(void* s
       rt->Release();
     }
   }
-  reinterpret_cast<BeginDisplayFn>(kBeginDisplay)(self, bg, vp, x0, x1, y0, y1);
+  static const auto orig = reinterpret_cast<BeginDisplayFn>(ss_addr(kBeginDisplay));
+  orig(self, bg, vp, x0, x1, y0, y1);
 }
 
 HRESULT __attribute__((stdcall, force_align_arg_pointer)) EndSceneHook(IDirect3DDevice9* d) {
@@ -1973,20 +1972,25 @@ bool HookDevice() {
 bool HookGfx() {
   if (g_gfx_hooked) return true;
   const uint32_t mine = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&BeginDisplayHook));
-  if (!Readable(kGfxRendererVt, 27 * 4)) return false;
-  const uint32_t cur = Rd(kBeginDisplaySlot);
-  if ((cur != kBeginDisplay && cur != mine) || Rd(kSubmitMaskSlot) != kSubmitMask) {
+  const uintptr_t gfx_vt = ss_addr(kGfxRendererVt);
+  const uintptr_t bd_slot = gfx_vt + 5 * 4;
+  const uintptr_t sm_slot = gfx_vt + 26 * 4;
+  const uint32_t orig_bd = static_cast<uint32_t>(ss_addr(kBeginDisplay));
+  const uint32_t orig_sm = static_cast<uint32_t>(ss_addr(kSubmitMask));
+  if (!Readable(gfx_vt, 27 * 4)) return false;
+  const uint32_t cur = Rd(bd_slot);
+  if ((cur != orig_bd && cur != mine) || Rd(sm_slot) != orig_sm) {
     ss_log("[postfx] the Scaleform renderer's vtable is not the known build (slot 5 = %08x); the passes run on the whole frame at EndScene", cur);
     g_gfx_hooked = true;  // not retried; EndScene still filters the frames (with the UI on them)
     return true;
   }
-  if (cur != mine && !WriteSlot(reinterpret_cast<uint32_t*>(kBeginDisplaySlot), mine)) {
+  if (cur != mine && !WriteSlot(reinterpret_cast<uint32_t*>(bd_slot), mine)) {
     ss_log("[postfx] cannot write the Scaleform renderer's slot (error %lu); the passes run on the whole frame at EndScene", GetLastError());
     g_gfx_hooked = true;
     return true;
   }
   g_gfx_hooked = true;
-  ss_log("[postfx] Scaleform BeginDisplay slot %p wrapped: the passes run before the UI is drawn", reinterpret_cast<void*>(kBeginDisplaySlot));
+  ss_log("[postfx] Scaleform BeginDisplay slot %p wrapped: the passes run before the UI is drawn", reinterpret_cast<void*>(bd_slot));
   return true;
 }
 

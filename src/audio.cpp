@@ -763,7 +763,7 @@ HOOK long HkCreateDsp(void* sys, void* desc, void** dsp) {
   if (g_voice_read_wrap && desc && dsp && !strncmp(static_cast<const char*>(desc), "BlackRock VoiceDSP", 18)) {
     uintptr_t rd = 0;
     memcpy(&rd, static_cast<uint8_t*>(desc) + kReadOff, 4);
-    if (rd == kVoiceDspRead) {
+    if (rd == ss_addr(kVoiceDspRead)) {
       g_voice_read = reinterpret_cast<PfnDspRead>(rd);
       memcpy(mine, desc, kDescSize);
       const uintptr_t ours = reinterpret_cast<uintptr_t>(&HkVoiceDspRead);
@@ -1562,13 +1562,14 @@ __attribute__((thiscall, force_align_arg_pointer)) void* HkVoiceDspAttach(void* 
 }
 
 void InstallVoiceDsp() {
-  void** slot = reinterpret_cast<void**>(kVoiceDspAttachSlot);
+  void** slot = reinterpret_cast<void**>(ss_addr(kVoiceDspAttachSlot));
+  const uintptr_t stub = ss_addr(kVoiceDspAttachStub);
   MEMORY_BASIC_INFORMATION mi{};
   const bool readable = VirtualQuery(slot, &mi, sizeof mi) == sizeof mi && mi.State == MEM_COMMIT;
   const uintptr_t cur = readable ? reinterpret_cast<uintptr_t>(*slot) : 0;
-  if (cur != kVoiceDspAttachStub) {
+  if (cur != stub) {
     ss_log("[voice_dsp] VoiceDSP attach slot %p holds %#lx, not the stub %#lx (another build?): nothing done", (void*)slot,
-           (unsigned long)cur, (unsigned long)kVoiceDspAttachStub);
+           (unsigned long)cur, (unsigned long)stub);
     return;
   }
   g_voice_read_wrap = 1;  // the units must get our read callback when they are created: hook createDSP first
@@ -1931,19 +1932,24 @@ volatile LONG g_cpu_engine_fix = 1;
 volatile LONG g_cpu_play_logged = 0, g_cpu_bypassed = 0;
 
 __attribute__((force_align_arg_pointer)) bool __fastcall HkSndPlay(void* self, void* /*edx*/) {
-  if (reinterpret_cast<uintptr_t>(__builtin_return_address(0)) != kCpuPlayRet) return g_orig_snd_play(self);
+  static const uintptr_t cpu_play_ret = ss_addr(kCpuPlayRet);
+  static const auto snd_in_range = reinterpret_cast<PfnSndBool>(ss_addr(kSndInRange));
+  static const auto snd_start = reinterpret_cast<PfnSndBool>(ss_addr(kSndStart));
+  static const uintptr_t audio_mgr_ptr = ss_addr(kAudioMgrPtr);
+  static const auto listener_count = reinterpret_cast<PfnMgrCount>(ss_addr(kListenerCount));
+  if (reinterpret_cast<uintptr_t>(__builtin_return_address(0)) != cpu_play_ret) return g_orig_snd_play(self);
   auto* o = static_cast<uint8_t*>(self);
   const bool gate = o[0x382] != 0;
-  const bool in_range = !gate || reinterpret_cast<PfnSndBool>(kSndInRange)(self);
+  const bool in_range = !gate || snd_in_range(self);
   const bool bypass = !in_range && g_cpu_engine_fix;
   uint8_t* evo = *reinterpret_cast<uint8_t**>(o + 8);  // the game-side event object (null: no event)
   const long req0 = evo ? *reinterpret_cast<long*>(evo + 0x638) : -1;
   bool started = false;
-  if (in_range || bypass) started = reinterpret_cast<PfnSndBool>(kSndStart)(self);
+  if (in_range || bypass) started = snd_start(self);
   if (bypass) InterlockedIncrement(&g_cpu_bypassed);
   if (InterlockedIncrement(&g_cpu_play_logged) <= 64) {
-    void* mgr = *reinterpret_cast<void**>(kAudioMgrPtr);
-    const unsigned listeners = mgr ? reinterpret_cast<PfnMgrCount>(kListenerCount)(mgr) : 0;
+    void* mgr = *reinterpret_cast<void**>(audio_mgr_ptr);
+    const unsigned listeners = mgr ? listener_count(mgr) : 0;
     ss_log("[cpu_engine] opponent engine play (sound %p): range gate %s, radius %.1f, %u listener(s), in range %s -> "
            "%s; start %s; event %p (FMOD event %p) start request %ld -> %ld; skip flags %d/%d level %.4f; bypassed %ld",
            self, gate ? "on" : "off", *reinterpret_cast<float*>(o + 0x29C), listeners, in_range ? "yes" : "no",
@@ -2208,7 +2214,7 @@ void DumpSoundPool() {
   static uint32_t last_key[kSndPoolN];
   static uint32_t last_summary = 0;
   static LONG lines = 0;
-  auto* mgr = *reinterpret_cast<uint8_t* volatile*>(kSndPoolPtr);
+  auto* mgr = *reinterpret_cast<uint8_t* volatile*>(ss_addr(kSndPoolPtr));
   if (!mgr || !Readable(mgr, 0x16114)) return;
   const int nfree = *reinterpret_cast<volatile int*>(mgr + 0x16110);
   if (nfree < 0 || nfree > kSndPoolN) return;
@@ -2225,7 +2231,7 @@ void DumpSoundPool() {
     uint8_t* o = mgr + 0x10 + i * kSndSize;
     ++used;
     const uintptr_t vp = *reinterpret_cast<volatile uintptr_t*>(o);
-    if (vp != kSndVtbl) { ++other_vptr; odd = vp; }
+    if (vp != ss_addr(kSndVtbl)) { ++other_vptr; odd = vp; }
     const uint8_t g = o[0x382], st = o[0x99];
     gated += g != 0;
     started += st != 0;
@@ -2260,7 +2266,7 @@ constexpr uintptr_t kCarAudioPtr = 0xD84298;
 void DumpCarAudio() {
   static uint32_t last[8];
   static LONG lines = 0;
-  auto* mgr = *reinterpret_cast<uint8_t* volatile*>(kCarAudioPtr);
+  auto* mgr = *reinterpret_cast<uint8_t* volatile*>(ss_addr(kCarAudioPtr));
   if (!mgr || !Readable(mgr + 0x180, 8 * 0x3F8)) return;
   for (int i = 0; i < 8; ++i) {
     uint8_t* sl = mgr + 0x180 + i * 0x3F8;
@@ -2290,13 +2296,13 @@ PfnSndSetup g_orig_snd_setup = nullptr;
 volatile LONG g_setup_logged = 0;
 
 __attribute__((force_align_arg_pointer)) bool __fastcall HkSndSetup(void* self, void* /*edx*/, const char* name, int a2) {
-  const bool culled = reinterpret_cast<PfnSndBool>(kSndCull)(self);
+  const bool culled = reinterpret_cast<PfnSndBool>(ss_addr(kSndCull))(self);
   const bool ok = g_orig_snd_setup(self, name, a2);
   const bool tonic = name && Readable(name, 1) && strstr(name, "Tonic");
   if ((!ok || tonic) && InterlockedIncrement(&g_setup_logged) <= 80) {
     auto* o = static_cast<uint8_t*>(self);
-    void* mgr = *reinterpret_cast<void**>(kAudioMgrPtr);
-    const unsigned listeners = mgr ? reinterpret_cast<PfnMgrCount>(kListenerCount)(mgr) : 0;
+    void* mgr = *reinterpret_cast<void**>(ss_addr(kAudioMgrPtr));
+    const unsigned listeners = mgr ? reinterpret_cast<PfnMgrCount>(ss_addr(kListenerCount))(mgr) : 0;
     ss_log("[cpu_engine] sound set-up '%.96s' %s: cull check %s (%u listener(s), radius %.1f, flag +0x284 %d), event %s, "
            "voice unit wanted %d made %d", name && Readable(name, 1) ? name : "?", ok ? "ok" : "FAILED",
            culled ? "says too far" : "passes", listeners, *reinterpret_cast<float*>(o + 0x29C), o[0x284],
@@ -2314,8 +2320,11 @@ DWORD WINAPI CpuEngineWorker(LPVOID arg) {
   g_es_category = Export<PfnEvCategory>(ev, SYM_EV("getCategory", "PAPAVEventCategory@2@@Z"));
   g_es_cat_info = Export<PfnCatInfo>(ev, SYM_EC("getInfo", "PAHPAPAD@Z"));
   void* start = (void*)GetProcAddress(ev, SYM_EV("start", "XZ"));
-  void* volatile* iat = reinterpret_cast<void* volatile*>(kIatEventStart);
-  void* volatile* slot = reinterpret_cast<void* volatile*>(kSndVtbl + 4);
+  void* volatile* iat = reinterpret_cast<void* volatile*>(ss_addr(kIatEventStart));
+  const uintptr_t snd_vt = ss_addr(kSndVtbl);
+  const uintptr_t snd_play = ss_addr(kSndPlay);
+  const uintptr_t snd_setup = ss_addr(kSndSetup);
+  void* volatile* slot = reinterpret_cast<void* volatile*>(snd_vt + 4);
   // The protector fills the game's import table once it has unpacked the image (at start-up the slot still holds
   // the name's offset): wait for that, so nothing we write is laid over afterwards. And wait until it has filled the
   // whole table: this slot is filled about 1 s in while the protector still writes the rest of the page, and our write
@@ -2347,7 +2356,7 @@ DWORD WINAPI CpuEngineWorker(LPVOID arg) {
     std::string done;
     for (const Imp& m : imps) {
       void* exp = (void*)GetProcAddress(ev, m.sym);
-      void* volatile* at = reinterpret_cast<void* volatile*>(m.iat);
+      void* volatile* at = reinterpret_cast<void* volatile*>(ss_addr(m.iat));
       bool ok = false;
       if (exp && *at == exp) {  // the import holds this export (this exe): the original is set before the slot moves
         *m.orig = exp;
@@ -2362,8 +2371,9 @@ DWORD WINAPI CpuEngineWorker(LPVOID arg) {
   }
   // The car-bank buffer size: written once the image is unpacked and before the game makes the CPUCar group.
   {
-    volatile uint32_t* size = reinterpret_cast<volatile uint32_t*>(kCarBankSize);
-    void* volatile* mgr = reinterpret_cast<void* volatile*>(kProjectMgrPtr);
+    const uintptr_t bank_va = ss_addr(kCarBankSize);
+    volatile uint32_t* size = reinterpret_cast<volatile uint32_t*>(bank_va);
+    void* volatile* mgr = reinterpret_cast<void* volatile*>(ss_addr(kProjectMgrPtr));
     // Up to 30 s more for the shipped value to show (the image's data, should the protector lay it down late).
     for (int j = 0; j < 300 && *size != kCarBankShipped && !*mgr; ++j) Sleep(100);
     const bool late = *mgr != nullptr;
@@ -2374,27 +2384,27 @@ DWORD WINAPI CpuEngineWorker(LPVOID arg) {
       ss_log("[cpu_engine] car-bank buffer size holds %#lx, not %#lx: not this exe, left alone", (unsigned long)*size,
              (unsigned long)kCarBankShipped);
     } else {
-      const bool wrote = ss_write_word((void*)kCarBankSize, kCarBankWanted);
+      const bool wrote = ss_write_word((void*)bank_va, kCarBankWanted);
       ss_log("[cpu_engine] car-bank buffer %lu -> %lu bytes per opponent slot (.data %#lx): %s%s",
-             (unsigned long)kCarBankShipped, (unsigned long)*size, (unsigned long)kCarBankSize,
+             (unsigned long)kCarBankShipped, (unsigned long)*size, (unsigned long)bank_va,
              wrote ? "written" : "not writable",
              late ? "; the audio system was already up, so this run may still use the old size" : ", before audio start");
     }
   }
-  if (reinterpret_cast<uintptr_t>(*slot) != kSndPlay) {
+  if (reinterpret_cast<uintptr_t>(*slot) != snd_play) {
     ss_log("[cpu_engine] the 3D sound play slot holds %p, not %#x: not this exe, nothing done", *slot,
-           (unsigned)kSndPlay);
+           (unsigned)snd_play);
     return 0;
   }
-  g_orig_snd_play = reinterpret_cast<PfnSndBool>(kSndPlay);
+  g_orig_snd_play = reinterpret_cast<PfnSndBool>(snd_play);
   const bool ok = ss_write_word((void*)slot, reinterpret_cast<uintptr_t>(HkSndPlay));
-  void* volatile* setup = reinterpret_cast<void* volatile*>(kSndVtbl + 0x24);
-  if (reinterpret_cast<uintptr_t>(*setup) == kSndSetup) {
-    g_orig_snd_setup = reinterpret_cast<PfnSndSetup>(kSndSetup);
+  void* volatile* setup = reinterpret_cast<void* volatile*>(snd_vt + 0x24);
+  if (reinterpret_cast<uintptr_t>(*setup) == snd_setup) {
+    g_orig_snd_setup = reinterpret_cast<PfnSndSetup>(snd_setup);
     ss_log("[cpu_engine] sound set-up slot %s", ss_write_word((void*)setup, reinterpret_cast<uintptr_t>(HkSndSetup))
                                                      ? "wrapped (failures and Tonic set-ups logged)" : "not writable");
   } else {
-    ss_log("[cpu_engine] sound set-up slot holds %p, not %#x: not wrapped", *setup, (unsigned)kSndSetup);
+    ss_log("[cpu_engine] sound set-up slot holds %p, not %#x: not wrapped", *setup, (unsigned)snd_setup);
   }
   ss_log("[cpu_engine] opponent engines: %s; play slot %s", g_cpu_engine_fix ? "on (a play the range gate refuses is "
          "started anyway)" : "off (as shipped, logged only)", ok ? "wrapped" : "not writable: nothing done");
@@ -2404,7 +2414,7 @@ DWORD WINAPI CpuEngineWorker(LPVOID arg) {
     Sleep(2000);
     if (*slot != reinterpret_cast<void*>(HkSndPlay)) {
       ss_log("[cpu_engine] the play slot was rewritten (holds %p): wrapped again", *slot);
-      if (*slot == reinterpret_cast<void*>(kSndPlay)) ss_write_word((void*)slot, reinterpret_cast<uintptr_t>(HkSndPlay));
+      if (*slot == reinterpret_cast<void*>(snd_play)) ss_write_word((void*)slot, reinterpret_cast<uintptr_t>(HkSndPlay));
     }
     DumpSoundPool();
     DumpCarAudio();

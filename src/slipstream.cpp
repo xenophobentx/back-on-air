@@ -131,27 +131,29 @@ DWORD WINAPI TextureThread(LPVOID) {
   // crash SplitSecond.exe+0xE38B5D right after this slot's write, the relay's writes not yet made).
   ss_import_table_wait("slip");
   const DWORD t0 = GetTickCount();
-  volatile uintptr_t* slot = reinterpret_cast<volatile uintptr_t*>(kIatCreateVolumeFromMemory);
+  const uintptr_t iat = ss_addr(kIatCreateVolumeFromMemory);
+  const uintptr_t img_end = ss_addr(kImageSectionsEnd);
+  volatile uintptr_t* slot = reinterpret_cast<volatile uintptr_t*>(iat);
   bool done = false;
   while (GetTickCount() - t0 < 60000) {
     const uintptr_t cur = *slot;
-    if (cur != reinterpret_cast<uintptr_t>(&HkCreateVolume) && cur >= 0x10000 && !(cur >= 0x400000 && cur < kImageSectionsEnd)) {
+    if (cur != reinterpret_cast<uintptr_t>(&HkCreateVolume) && cur >= 0x10000 && !(cur >= 0x400000 && cur < img_end)) {
       HMODULE m = GetModuleHandleA("d3dx9_42.dll");
       const uintptr_t want = m ? reinterpret_cast<uintptr_t>(GetProcAddress(m, "D3DXCreateVolumeTextureFromFileInMemory")) : 0;
       if (cur != want) {
         ss_log("[slip] texture: the import slot 0x%X holds %p, not d3dx9_42's function (%p); left alone, the streak "
-               "texture stays as it is", static_cast<unsigned>(kIatCreateVolumeFromMemory), reinterpret_cast<void*>(cur),
+               "texture stays as it is", static_cast<unsigned>(iat), reinterpret_cast<void*>(cur),
                reinterpret_cast<void*>(want));
         return 0;
       }
       g_orig_create_volume = reinterpret_cast<CreateVolumeFn>(cur);
       if (!ss_write_word(const_cast<uintptr_t*>(slot), reinterpret_cast<uintptr_t>(&HkCreateVolume))) {
         ss_log("[slip] texture: cannot write the import slot 0x%X; the streak texture stays as it is",
-               static_cast<unsigned>(kIatCreateVolumeFromMemory));
+               static_cast<unsigned>(iat));
         return 0;
       }
       ss_log("[slip] texture: D3DXCreateVolumeTextureFromFileInMemory %s at import slot 0x%X after %lu ms",
-             done ? "hooked again" : "hooked", static_cast<unsigned>(kIatCreateVolumeFromMemory), GetTickCount() - t0);
+             done ? "hooked again" : "hooked", static_cast<unsigned>(iat), GetTickCount() - t0);
       done = true;
     }
     Sleep(done ? 50 : 1);
@@ -189,7 +191,7 @@ bool Put(uintptr_t at, const void* in, size_t n) {
 // The loaded slip_stream definition, through the first cars' draft slots (every car shares the one record); 0 outside
 // a race, while no slot has an instance, or when the record is not the known one (its name at +0x2C0).
 uintptr_t StreamDef() {
-  const uintptr_t race = U32(kRaceRun), set = U32(kPartSet);
+  const uintptr_t race = U32(ss_addr(kRaceRun)), set = U32(ss_addr(kPartSet));
   if (!race || !set || !U32(race + kRaceVehicleMgr)) return 0;
   for (int i = 0; i < 4; ++i) {
     const uintptr_t pm = U32(set + 4 + 4 * i);

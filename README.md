@@ -393,9 +393,9 @@ stalls of 100 ms or more, the worst 1.4 s. With pre-compile, none went over 70 m
   work, a public race needs 3 players, and 1.0.4 players do not see 1.0.5 or newer rooms. See [Online](#online-experimental).
 * Ultrawide (21:9, 32:9) is tested only in a window on a 16:9 monitor, not on a real ultrawide monitor. Menu bands
   and backgrounds end at the 16:9 box; they do not reach the screen edges.
-* Only the Steam exe that the English, German, French, Italian and Spanish versions share is supported. The Russian
-  and Polish Steam versions have their own exe: the patch stays off and a message says so. To use the patch, in
-  Steam right-click Split/Second > Properties > General > Language, choose English and let Steam update the game.
+* All Steam language builds are supported: the shared English / German / French / Italian / Spanish exe, the Russian
+  Steam exe (depot 297867), and the Polish Steam exe (depot 297866). Non-Steam (retail DVD, modified) exes remain
+  unsupported.
 
 ## Troubleshooting
 

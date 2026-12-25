@@ -258,7 +258,7 @@ bool Readable(uintptr_t p, size_t n) {
 struct StateDef {
   uint32_t obj, vt, update, render;
 };
-const StateDef kStates[8] = {
+StateDef kStates[8] = {
     {0xD64E88, 0xBA2AA4, 0x411A30, 0x7D8120},  // cBootupState
     {0xD66018, 0xBA3110, 0x413E10, 0x413B00},  // cInGameLoadState
     {0xD6606C, 0xBA32DC, 0x414EB0, 0x414D00},  // cIntroState
@@ -268,32 +268,32 @@ const StateDef kStates[8] = {
     {0xD66B48, 0xBA3894, 0x418BF0, 0x7D8120},  // cLoadDemoState
     {0xD67524, 0xBA38C0, 0x419000, 0x4194A0},  // cFrontendRunState
 };
-constexpr uint32_t kStepThunk = 0x413530;  // slot 2 of every state vtable (jmp 0x558880)
-constexpr uint32_t kStepReal = 0x558880;
+uint32_t kStepThunk = 0x413530;  // slot 2 of every state vtable (jmp 0x558880)
+uint32_t kStepReal = 0x558880;
 
-constexpr uintptr_t kFrameNo = 0xD72330;     // present counter (one per 1/60 s of wall time)
-constexpr uintptr_t kDtOut = 0xD72320;       // float, published by kDtFn
-constexpr uintptr_t kAcc = 0xD747F4;         // float, the original limiter's accumulator
-constexpr uintptr_t kBehind = 0xD747F0;      // int, the original limiter's "periods behind"
-constexpr uintptr_t kMaxTicks = 0xD199D8;    // int, 10 (the console clamps to 4)
-constexpr uintptr_t kPeriod = 0xBA0C14;      // float 1/30 (read-only data, shared by 28 users; only read)
-constexpr uintptr_t kAppSingleton = 0xD646C8;
-constexpr uintptr_t kDtFn = 0x50CF60;        // cdecl: QPC delta -> *kDtOut = min(dt, 0.2 s)
-constexpr uintptr_t kPumpFn = 0x410380;      // thiscall(app): message pump + input poll
+uintptr_t kFrameNo = 0xD72330;     // present counter (one per 1/60 s of wall time)
+uintptr_t kDtOut = 0xD72320;       // float, published by kDtFn
+uintptr_t kAcc = 0xD747F4;         // float, the original limiter's accumulator
+uintptr_t kBehind = 0xD747F0;      // int, the original limiter's "periods behind"
+uintptr_t kMaxTicks = 0xD199D8;    // int, 10 (the console clamps to 4)
+uintptr_t kPeriod = 0xBA0C14;      // float 1/30 (read-only data, shared by 28 users; only read)
+uintptr_t kAppSingleton = 0xD646C8;
+uintptr_t kDtFn = 0x50CF60;        // cdecl: QPC delta -> *kDtOut = min(dt, 0.2 s)
+uintptr_t kPumpFn = 0x410380;      // thiscall(app): message pump + input poll
 
-constexpr uintptr_t kRaceRun = 0xD66B28, kRaceLoad = 0xD66034;  // race object (run state +0x14, load state +0x1C)
-constexpr uint32_t kAiMgrVt = 0xBC0A84, kAiPlayerVt = 0xBC0BB4;
+uintptr_t kRaceRun = 0xD66B28, kRaceLoad = 0xD66034;  // race object (run state +0x14, load state +0x1C)
+uint32_t kAiMgrVt = 0xBC0A84, kAiPlayerVt = 0xBC0BB4;
 constexpr int kAiPlayerSlots = 18;
-constexpr uint32_t kAiUpdate = 0x51A8B0;  // cAIPlayer vtable slot 3 (this, input, output), ret 8
+uint32_t kAiUpdate = 0x51A8B0;  // cAIPlayer vtable slot 3 (this, input, output), ret 8
 
-constexpr uintptr_t kRewindMgr = 0xD71264;
+uintptr_t kRewindMgr = 0xD71264;
 // Rewind manager fields read by the slow-motion replay hold: +0x100 a playback is running, +0x108 it is a slow-motion one
 // (copied from +0x10C when the playback starts). The manager's update (0x7BDEA0, called directly by the race update 0x4B2670)
 // then returns ONE tick whatever the record holds, and a record is left after as many updates as it holds ticks.
 constexpr uint32_t kRewindPlaying = 0x100, kRewindSlow = 0x108;
-constexpr uint32_t kInputRingVt = 0xC199DC;
-constexpr uintptr_t kAlloc = 0x530290, kFree = 0x5302D0, kVecCtor = 0x7566F7, kVecDtor = 0x756694;
-constexpr uint32_t kElemCtor = 0x7C9B40, kElemDtor = 0x7C9B60;
+uint32_t kInputRingVt = 0xC199DC;
+uintptr_t kAlloc = 0x530290, kFree = 0x5302D0, kVecCtor = 0x7566F7, kVecDtor = 0x756694;
+uint32_t kElemCtor = 0x7C9B40, kElemDtor = 0x7C9B60;
 
 // -------------------------------------------------------------------- state
 
@@ -490,7 +490,7 @@ void ENTRY AiGate(void* self, void* in, void* out) {
 // (0x518E60) can reach it on an update before that pointer is set: a read of [0+4] and the game ends. The console port
 // froze at the same place at 60 fps. While the chain is not there yet, the call is skipped, as the function itself
 // skips when it has nothing to send (0x51A58E); from the update the car is complete on, it runs as before.
-constexpr uint32_t kAiSlot17 = 0x51A550;
+uint32_t kAiSlot17 = 0x51A550;
 uint32_t g_ai17_skipped = 0;
 void ENTRY AiSlot17Guard(void* self, void* a, void* b) {
   const uintptr_t t = reinterpret_cast<uintptr_t>(self);
@@ -677,7 +677,7 @@ void WaitUntil(int64_t target) {
 //
 // The hook is slot 17 (Present) of the D3D9 device's vtable, which lives in d3d9.dll (DXVK or wined3d), not in
 // the game. The device is renderer+0x578, renderer = *0xD64708 (the present function 0x50E400 reads it there).
-constexpr uintptr_t kRenderer = 0xD64708;
+uintptr_t kRenderer = 0xD64708;
 constexpr uint32_t kRendererDevice = 0x578;
 constexpr int kPresentSlot = 17;
 
@@ -888,7 +888,7 @@ bool PresentPaced() {
 // how long the main loop took outside the step and how much of it was this sleep.
 // The slot is in the import table (.rdata, filled by the loader/protector), not in the code; it is redirected the
 // way the other import and vtable slots are (ss_write_word), only when it holds kernel32's Sleep.
-constexpr uintptr_t kIatSleep = 0xB9B120;
+uintptr_t kIatSleep = 0xB9B120;
 using SleepFn = void(WINAPI*)(DWORD);
 SleepFn g_sleep_orig = nullptr;
 volatile DWORD g_main_tid = 0;       // the thread our step runs on
@@ -921,7 +921,7 @@ void WINAPI __attribute__((force_align_arg_pointer)) LoopSleepHook(DWORD ms) {
 // loop's Sleep(1) was left out). net_poll = auto (the default): a thread of ours asks the real function every 10 s
 // and the game's call gets the last answer (same values, at most 2 s old); game: the game's call goes through.
 // The slot is in the import table (.rdata), redirected only when it holds wininet's function.
-constexpr uintptr_t kIatNetState = 0xB9B2CC;
+uintptr_t kIatNetState = 0xB9B2CC;
 using NetStateFn = BOOL(WINAPI*)(DWORD*, DWORD);
 NetStateFn g_net_orig = nullptr;
 bool g_net_cache = true;  // net_poll = auto (true) | game (false)
@@ -1268,9 +1268,9 @@ void StatsReport(uint32_t ticks) {
 // pointer is checked, and the inlined decision's code bytes are compared with the known build first: on any mismatch
 // the answer is "not slowed", i.e. no hold.
 
-constexpr uintptr_t kController = 0xD66B24;  // cInGameRunState+0x10: InGame::cInGameController
-constexpr uint32_t kControllerVt = 0xBB642C;
-constexpr uintptr_t kModeObj = 0xD64E18;
+uintptr_t kController = 0xD66B24;  // cInGameRunState+0x10: InGame::cInGameController
+uint32_t kControllerVt = 0xBB642C;
+uintptr_t kModeObj = 0xD64E18;
 constexpr uintptr_t kOneTickCode = 0x4B4FE7;  // the inlined decision in 0x4B4F90
 const uint8_t kOneTickSig[] = {
     0x8B, 0x0D, 0x18, 0x4E, 0xD6, 0x00, 0x8B, 0x41, 0x08, 0x8B, 0x7C, 0x24, 0x40, 0x83, 0xC4, 0x04, 0x83, 0xF8, 0x03,
@@ -1284,8 +1284,12 @@ constexpr uintptr_t kOneTickCall = 0x4179B2;
 
 int g_one_tick_ok = -1;  // -1 not checked yet, 0 the code differs (never slowed), 1 known build
 
-bool SigBytes(uintptr_t va, const uint8_t* b, size_t n) {
-  return Readable(va, n) && memcmp(reinterpret_cast<const void*>(va), b, n) == 0;
+bool SigBytes(uintptr_t en_va, const uint8_t* b, size_t n) {
+  return Readable(ss_addr(en_va), n) && ss_sig_match(en_va, b, n);
+}
+
+bool SigBytesActual(uintptr_t actual_va, const uint8_t* b, size_t n) {
+  return Readable(actual_va, n) && ss_sig_match_at(actual_va, b, n);
 }
 
 // The controller update's own question, asked first from the same data (only reads). False whenever anything does
@@ -1348,11 +1352,11 @@ bool OneTickRequested() {
 // Every pointer is checked, every byte of the code the reasoning depends on is compared with the known build first,
 // and on anything unexpected the update falls back to the hold above. Only .data and heap values are written.
 
-constexpr uintptr_t kSlowCheatOn = 0xD71208;     // byte: "Slow motion activated"
-constexpr uintptr_t kSlowCheatSpeed = 0xD113B8;  // float: "Slow Motion cheat speed" (0.05)
-constexpr uintptr_t kFastCheatOn = 0xD71210;     // byte: "Fast motion activated"
-constexpr uintptr_t kTicksOverride = 0xD71238;   // byte: a debug tick count override (0x4B5043)
-constexpr uintptr_t kRewindDebug = 0xD82664;     // byte: "RewindTime/ManualToggleEnabled" (0x7BDF30 rewrites +0x10C)
+uintptr_t kSlowCheatOn = 0xD71208;     // byte: "Slow motion activated"
+uintptr_t kSlowCheatSpeed = 0xD113B8;  // float: "Slow Motion cheat speed" (0.05)
+uintptr_t kFastCheatOn = 0xD71210;     // byte: "Fast motion activated"
+uintptr_t kTicksOverride = 0xD71238;   // byte: a debug tick count override (0x4B5043)
+uintptr_t kRewindDebug = 0xD82664;     // byte: "RewindTime/ManualToggleEnabled" (0x7BDF30 rewrites +0x10C)
 constexpr uint32_t kCtrlStepByte = 0x1A745, kCtrlClock = 0x1A740;
 constexpr uint32_t kRaceRewind = 0x1A8, kRaceMovers = 0x1AC, kRacePowerPlays = 0x208;
 
@@ -1716,17 +1720,17 @@ uint32_t HalfStepUpdate(UpdateFn update, void* self, uint32_t ticks, const SlowP
 // slot 5 counts the call and runs the original: "this update went through the race update" and "ticks the loop ran",
 // seen from inside the update without touching code.
 constexpr uint32_t kCtrlDirector = 0x1A680, kCtrlCamCtl = 0x370, kCtrlTickCount = 0x1A748;
-constexpr uint32_t kDirectorVt = 0xBB8D38, kCamCtlVt = 0xBB7EDC, kDirectorFn = 0x4CCFA0, kCamCtlFn = 0x4C2490;
+uint32_t kDirectorVt = 0xBB8D38, kCamCtlVt = 0xBB7EDC, kDirectorFn = 0x4CCFA0, kCamCtlFn = 0x4C2490;
 constexpr int kEmbSlots = 12;  // both vtables have twelve entries
 constexpr uint32_t kRaceTimelines = 0x164;
 // The race's timeline managers that get the integer "completed ticks" of the update through their slot 1
 // ([race+0x150] at 0x4B3253, [race+0x15C] at 0x4B326D, [race+0x158] at 0x4B3513, [race+0x160] at 0x4B353D; each
 // call sits behind a "completed > 0" test), by class (SplitSecondTimeline::c...TimelineManager):
 constexpr uint32_t kRaceTimelineMgrs[] = {0x150, 0x158, 0x15C, 0x160};
-constexpr uint32_t kStandardTlVt = 0xBD3F70;   // +0xC count, +0x10 array of timelines (0x57DBE0)
-constexpr uint32_t kCollisionTlVt = 0xBD4238;  // +0x514D0 count (32 at most), +0x51450 array of entries, [entry] = timeline (0x5800A0)
-constexpr uint32_t kLevelLoadTlVt = 0xBD44EC;  // +0x10 count, +0x20 timelines in place (0x581F40)
-constexpr uint32_t kVehicleTlVt = 0xBD4714;    // +0x68 vehicles, +0x10 + 12 i -> 27 timelines each (0x582D20)
+uint32_t kStandardTlVt = 0xBD3F70;   // +0xC count, +0x10 array of timelines (0x57DBE0)
+uint32_t kCollisionTlVt = 0xBD4238;  // +0x514D0 count (32 at most), +0x51450 array of entries, [entry] = timeline (0x5800A0)
+uint32_t kLevelLoadTlVt = 0xBD44EC;  // +0x10 count, +0x20 timelines in place (0x581F40)
+uint32_t kVehicleTlVt = 0xBD4714;    // +0x68 vehicles, +0x10 + 12 i -> 27 timelines each (0x582D20)
 const uint8_t kDirectorCallSig[] = {0x8B, 0x40, 0x14, 0x8D, 0x93, 0x8C, 0x03, 0x00, 0x00, 0x8D, 0x8B,
                                     0x80, 0xA6, 0x01, 0x00, 0x89, 0x54, 0x24, 0x54, 0x8D, 0x54, 0x24,
                                     0x50, 0x52, 0xF3, 0x0F, 0x11, 0x44, 0x24, 0x54, 0xFF, 0xD0};  // 0x4B2D85
@@ -1794,7 +1798,7 @@ bool HfrCode() {
   if (g_hfr.code_ok < 0) {
     const bool ok =
         SigBytes(0x4B2D85, kDirectorCallSig, sizeof kDirectorCallSig) && SigBytes(0x4B318C, kCamCtlCallSig, sizeof kCamCtlCallSig) &&
-        SigBytes(kDirectorFn, kDirectorFnSig, sizeof kDirectorFnSig) && SigBytes(kCamCtlFn, kCamCtlFnSig, sizeof kCamCtlFnSig) &&
+        SigBytesActual(kDirectorFn, kDirectorFnSig, sizeof kDirectorFnSig) && SigBytesActual(kCamCtlFn, kCamCtlFnSig, sizeof kCamCtlFnSig) &&
         Readable(kDirectorVt - 4, (kEmbSlots + 1) * 4) && Readable(kCamCtlVt - 4, (kEmbSlots + 1) * 4) &&
         Rd(kDirectorVt + 0x14) == kDirectorFn && Rd(kCamCtlVt + 0x14) == kCamCtlFn;
     if (ok) {
@@ -1854,8 +1858,8 @@ bool HfrSwap(uintptr_t c) {
 // zero: the game's own case, every call site sits behind "completed > 0". With the scale at 1 the wrapper passes
 // the call through unchanged. hfr_ticks = raw (or SS_PATCH_OFF=hfrticks) leaves the managers alone.
 constexpr int kTlClasses = 4;
-const uint32_t kTlVts[kTlClasses] = {kStandardTlVt, kCollisionTlVt, kLevelLoadTlVt, kVehicleTlVt};
-const uint32_t kTlFns[kTlClasses] = {0x57DBE0, 0x581DE0, 0x581F40, 0x582E60};  // slot 1 of each, thiscall, ret 0xC
+uint32_t kTlVts[kTlClasses] = {0xBD3F70, 0xBD4238, 0xBD44EC, 0xBD4714};
+uint32_t kTlFns[kTlClasses] = {0x57DBE0, 0x581DE0, 0x581F40, 0x582E60};  // slot 1 of each, thiscall, ret 0xC
 const uint8_t kTlFnSigs[kTlClasses][12] = {
     {0x53, 0x8B, 0x5C, 0x24, 0x0C, 0x56, 0x57, 0x8B, 0xF9, 0x8B, 0xCB, 0xE8},
     {0x56, 0x8B, 0xF1, 0x83, 0xBE, 0x30, 0x14, 0x05, 0x00, 0x00, 0x76, 0x0A},
@@ -1925,7 +1929,7 @@ bool TlCode() {
               SigBytes(0x4B350B, kTlCallSigB, sizeof kTlCallSigB) && SigBytes(0x4B3535, kTlCallSigB, sizeof kTlCallSigB);
     for (int k = 0; ok && k < kTlClasses; ++k)
       ok = Readable(kTlVts[k] - 4, (kTlSlots + 1) * 4) && Rd(kTlVts[k] + 4) == kTlFns[k] &&
-           SigBytes(kTlFns[k], kTlFnSigs[k], sizeof kTlFnSigs[k]);
+           SigBytesActual(kTlFns[k], kTlFnSigs[k], sizeof kTlFnSigs[k]);
     if (ok) {
       const TlFn wraps[kTlClasses] = {&TlWrap0, &TlWrap1, &TlWrap2, &TlWrap3};
       for (int k = 0; k < kTlClasses; ++k) {
@@ -2274,7 +2278,7 @@ bool HfrAfter(const HfrSnap& s, bool held, bool slowed) {
 //     controller's own clock take 1/60 s unscaled, so they are right at 60 updates a second).
 // A wrong guess costs one update: a paused-path update 1/g_rate s after the last one, or a race update of 1/g_rate s
 // after 1/60 s.
-constexpr uintptr_t kStateTicks = 0xD66B38;  // a tweakable that overrides the run state's tick count when > 0 (0x417940)
+uintptr_t kStateTicks = 0xD66B38;  // a tweakable that overrides the run state's tick count when > 0 (0x417940)
 
 // The rewind requests' seconds-to-ticks factor (docs/plan-120fps.md M4). The crash and takedown shots ask the
 // rewind manager for `seconds x [0xC5C124]` ticks (62.5; its three readers are 0xA9B56E, 0xA9B595 and 0xAB2343, all
@@ -2282,7 +2286,7 @@ constexpr uintptr_t kStateTicks = 0xD66B38;  // a tweakable that overrides the r
 // g_rate/60 while such a race is the current one and put back for any other: one word in the exe's read-only data,
 // through ss_write_word. The requests' caps (360 and 180 ticks, immediates in code) stay: a rewind reaches
 // 360/g_rate s. hfr_rewind = off (or SS_PATCH_OFF=hfrrewind) leaves the constant alone.
-constexpr uintptr_t kRewindTicksPerSec = 0xC5C124;
+uintptr_t kRewindTicksPerSec = 0xC5C124;
 constexpr uint32_t kRewindTicksPerSecBits = 0x4279FFFF;  // 62.499996
 bool g_rw_on = true;
 bool g_rw_scaled = false;
@@ -3522,6 +3526,20 @@ void ss_patch_start(HMODULE self) {
     Log("the exe is not the known Steam build: nothing is patched or hooked; the DLL only forwards DirectInput");
     g_active = false;
     return;
+  }
+  if (ss_addrs_translated()) {
+    auto tr = [](auto& v) { v = static_cast<std::decay_t<decltype(v)>>(ss_addr(v)); };
+    for (StateDef& s : kStates) { tr(s.obj); tr(s.vt); tr(s.update); tr(s.render); }
+    tr(kStepThunk); tr(kStepReal); tr(kFrameNo); tr(kDtOut); tr(kAcc); tr(kBehind); tr(kMaxTicks); tr(kPeriod);
+    tr(kAppSingleton); tr(kDtFn); tr(kPumpFn); tr(kRaceRun); tr(kRaceLoad); tr(kAiMgrVt); tr(kAiPlayerVt);
+    tr(kAiUpdate); tr(kRewindMgr); tr(kInputRingVt); tr(kAlloc); tr(kFree); tr(kVecCtor); tr(kVecDtor);
+    tr(kElemCtor); tr(kElemDtor); tr(kAiSlot17); tr(kRenderer); tr(kIatSleep); tr(kIatNetState);
+    tr(kController); tr(kControllerVt); tr(kModeObj); tr(kSlowCheatOn); tr(kSlowCheatSpeed); tr(kFastCheatOn);
+    tr(kTicksOverride); tr(kRewindDebug); tr(kDirectorVt); tr(kCamCtlVt); tr(kDirectorFn); tr(kCamCtlFn);
+    tr(kStandardTlVt); tr(kCollisionTlVt); tr(kLevelLoadTlVt); tr(kVehicleTlVt);
+    for (uint32_t& v : kTlVts) tr(v);
+    for (uint32_t& v : kTlFns) tr(v);
+    tr(kStateTicks); tr(kRewindTicksPerSec);
   }
   ss_overlay_start();    // first: the import slots are taken before the game opens its archives
   ss_saves_start(self);  // done before the game reads its profile

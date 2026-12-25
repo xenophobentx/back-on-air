@@ -54,7 +54,8 @@ DWORD WINAPI WatchThread(LPVOID) {
       ss_log("[intro] the player pressed a button after %.1f s; the taps stop", (GetTickCount() - g_t0) / 1000.0);
       return 0;
     }
-    if (Readable(kIntroDone, 1) && *reinterpret_cast<volatile const uint8_t*>(kIntroDone) != 0) {
+    const uintptr_t intro_done = ss_addr(kIntroDone);
+    if (Readable(intro_done, 1) && *reinterpret_cast<volatile const uint8_t*>(intro_done) != 0) {
       g_active = false;
       ss_log("[intro] the intro is over after %.1f s; the taps stop", (GetTickCount() - g_t0) / 1000.0);
       return 0;

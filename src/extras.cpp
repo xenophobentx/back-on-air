@@ -183,10 +183,11 @@ void CheckBytes() {
       }
     }
   }
-  if (!Writable(kAskSwitch) || !Writable(kAskId) || Rd8(kAskSwitch) > 1) {
+  const uintptr_t ask_sw = ss_addr(kAskSwitch), ask_id = ss_addr(kAskId);
+  if (!Writable(ask_sw) || !Writable(ask_id) || Rd8(ask_sw) > 1) {
     g_bad = true;
     ss_log("[extras] the decal switch at %p cannot be used: not the known build, the unlock switches do nothing",
-           reinterpret_cast<void*>(kAskSwitch));
+           reinterpret_cast<void*>(ask_sw));
   }
 }
 
@@ -194,7 +195,7 @@ void CheckBytes() {
 int Enforce(Switch& s, bool on) {
   int changed = 0;
   if (s.pure) {
-    const uintptr_t p = Rd(kPureFlagPtr);
+    const uintptr_t p = Rd(ss_addr(kPureFlagPtr));
     const bool same = p && p == s.pure_at && Readable(p, 1);
     if (!on) {
       if (same && Rd8(p) == 1) {
@@ -270,22 +271,22 @@ const char* ModeName(int mode) { return mode == 1 ? "the online decals" : "all d
 
 // A single-player race of one local player is running (the same reads as patch.cpp's takedown check).
 bool SoloRace() {
-  const uintptr_t c = Rd(kController);
-  if (!c || !Readable(c, 0x18) || Rd(c) != kControllerVt) return false;
+  const uintptr_t c = Rd(ss_addr(kController));
+  if (!c || !Readable(c, 0x18) || Rd(c) != ss_addr(kControllerVt)) return false;
   const uintptr_t race = Rd(c + 0x14);
   if (!race || !Readable(race, 0xD0)) return false;
   const uintptr_t ai = Rd(race + 0xBC);
-  if (!ai || !Readable(ai, 4) || Rd(ai) != kAiMgrVt) return false;
+  if (!ai || !Readable(ai, 4) || Rd(ai) != ss_addr(kAiMgrVt)) return false;
   const uintptr_t settings = Rd(race + 0x14);
   return settings && Readable(settings + 0x9C, 4) && Rd(settings + 0x9C) == 1;
 }
 
 // The achievement object with a signed-in profile, its bytes and count; 0 when anything does not look right.
 uintptr_t Achievements(const uint8_t** bytes, int* count) {
-  const uintptr_t mgr = Rd(kAchOwner);
+  const uintptr_t mgr = Rd(ss_addr(kAchOwner));
   if (!mgr) return 0;
   const uintptr_t ach = mgr + kAchInOwner;
-  if (!Readable(ach, 0x40) || Rd(ach) != kAchVt || !Rd8(ach + 4) || !Rd8(ach + 0x3C)) return 0;
+  if (!Readable(ach, 0x40) || Rd(ach) != ss_addr(kAchVt) || !Rd8(ach + 4) || !Rd8(ach + 0x3C)) return 0;
   const uintptr_t un = Rd(ach + 0x2C);
   const int n = static_cast<int>(Rd(ach + 0x38));
   if (n < 2 || n > extras::kMaxDecals || !Readable(un, static_cast<size_t>(n))) return 0;
@@ -295,7 +296,7 @@ uintptr_t Achievements(const uint8_t** bytes, int* count) {
 }
 
 void ClearOurSwitch() {
-  if (g_switch_ours && Rd8(kAskSwitch) == 1) Wr8(kAskSwitch, 0);
+  if (g_switch_ours && Rd8(ss_addr(kAskSwitch)) == 1) Wr8(ss_addr(kAskSwitch), 0);
   g_switch_ours = false;
   g_asked = -1;  // not taken: asked again later, not counted as a try
 }
@@ -313,7 +314,7 @@ void DecalsTick() {
   const uint8_t* un = nullptr;
   int count = 0;
   if (!Achievements(&un, &count)) return;
-  if (Rd8(kAskSwitch)) return;  // the game has not taken the last request yet
+  if (Rd8(ss_addr(kAskSwitch))) return;  // the game has not taken the last request yet
   if (g_asked >= 0) {
     if (un[g_asked]) {
       ++g_given;
@@ -335,8 +336,8 @@ void DecalsTick() {
            ModeName(g_mode), g_given, have, count);
     return;
   }
-  *reinterpret_cast<volatile int32_t*>(kAskId) = next;
-  Wr8(kAskSwitch, 1);
+  *reinterpret_cast<volatile int32_t*>(ss_addr(kAskId)) = next;
+  Wr8(ss_addr(kAskSwitch), 1);
   g_switch_ours = true;
   g_asked = next;
 }
@@ -464,12 +465,12 @@ void JobsTick() {
 
 // From the online sign-in until signed out, or in a network game mode.
 bool Online() {
-  const uintptr_t m = Rd(kModeObj);
+  const uintptr_t m = Rd(ss_addr(kModeObj));
   if (m && Readable(m + 8, 4)) {
     const uint32_t v = Rd(m + 8);
     if (v == 2 || v == 3) return true;
   }
-  const uintptr_t os = Rd(kOnlineSetup);
+  const uintptr_t os = Rd(ss_addr(kOnlineSetup));
   return os && Readable(os, 0x220) && (Rd(os + 0x18) != 0 || Rd(os + 0x21C) == 1);
 }
 
@@ -490,8 +491,8 @@ void ss_extras_start() {
   if (!ss_conf_present()) return;
   g_on = GetModuleHandleA(nullptr) == reinterpret_cast<HMODULE>(0x400000);
   if (!g_on) return;
-  for (int i = 0; i < 4; ++i) g_sw[0].at[i] = kUnlockAll[i];
-  for (int i = 0; i < kBonusCount; ++i) g_sw[1].at[i] = kBonus + i * kBonusStride;
+  for (int i = 0; i < 4; ++i) g_sw[0].at[i] = ss_addr(kUnlockAll[i]);
+  for (int i = 0; i < kBonusCount; ++i) g_sw[1].at[i] = ss_addr(kBonus) + i * kBonusStride;
   for (Switch& s : g_sw) ApplySwitch(s.key, ss_conf(s.key).c_str());
   if (AnyWanted())
     ss_log("[extras] unlock_all = %d, bonus_content = %d, pure_decal = %d: a save backup first, then on (off online)",
