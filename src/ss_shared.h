@@ -86,6 +86,7 @@ bool ss_game_keyboard_hook();            // menu.cpp: the game's GetKeyboardStat
 void ss_kbhook_start();                  // kbhook.cpp: game_key_hook, the game's system-wide keyboard hook left out (#7)
 void ss_lodfade_present();                // lodfade.cpp: from the present hook, before the frame is shown
 void ss_aspect_after_update();            // aspect.cpp: widens the cameras the update just made
+bool ss_aspect_apply(const char* key, const char* value);  // aspect.cpp: live fov from the settings overlay
 void ss_postfx_after_update();            // postfx.cpp: after the update (and aspect's), TAA's camera jitter
 int ss_postfx_taa_frame();                // postfx.cpp: this frame is drawn jittered for TAA: the jitter's frame number, else -1
 // hdr.cpp: HDR output (hdr, hdr_ready; nothing at all when both are off). docs/plan-hdr.md.

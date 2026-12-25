@@ -76,6 +76,19 @@ int main() {
     CHECK(!HalfView({0, 0, 0, 1080}, kConsole, 0, vp, sc), "empty viewport accepted");
   }
 
+  // ParseFovPercent: clamps to [50, 150], empty -> 100, rejects non-numbers.
+  {
+    int p = -1;
+    CHECK(ParseFovPercent("", &p) && p == 100, "empty fov -> %d", p);
+    CHECK(ParseFovPercent(nullptr, &p) && p == 100, "null fov -> %d", p);
+    CHECK(ParseFovPercent("120", &p) && p == 120, "120 -> %d", p);
+    CHECK(ParseFovPercent("10", &p) && p == 50, "clamp low -> %d", p);
+    CHECK(ParseFovPercent("300", &p) && p == 150, "clamp high -> %d", p);
+    CHECK(ParseFovPercent("95.6", &p) && p == 96, "round -> %d", p);
+    CHECK(!ParseFovPercent("abc", &p), "garbage accepted");
+    CHECK(!ParseFovPercent("100", nullptr), "null out accepted");
+  }
+
   if (g_fail) {
     printf("%d check(s) failed\n", g_fail);
     return 1;

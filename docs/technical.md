@@ -884,7 +884,7 @@ file that a row does not step through (`fps = native`, `frame_pacing = vrr | pre
 
 Left/right changes the value and writes the key into `splitsecond.conf` at once (the key's line replaced or appended,
 everything else kept; no A press); A/Enter only opens an action row (CALIBRATE HDR); B/Esc or F1 closes; LB/RB or Q/E
-turn the page. Live keys (`slow_half_steps`, `takedown_realtime`, `frame_log`, `pad_rumble`, `pad_rumble_gain`, the
+turn the page. Live keys (`fov`, `slow_half_steps`, `takedown_realtime`, `frame_log`, `pad_rumble`, `pad_rumble_gain`, the
 dead zones, `button_prompts`, the volumes, `reverb_level`, `console_mix`, ...) act at once. A row that is read at start
 only carries a grey RESTART tag and says RESTART NEEDED once its saved value differs from the running one. Some keys
 act at once only when the part's hook was put in at start, since the menu never adds a hook: `aa` and `sharpen` when
@@ -892,7 +892,7 @@ either was on at start or the HDR hooks are in (`hdr_ready`, the default), `anis
 `pause_on_focus_loss` when it was `false`, `hdr` unless `hdr_ready = false` and `hdr = false` at start,
 `lod_smoothing` and `shadow_smoothing` when they were `on` or `high` at start (`shadow_softness` too, or when it was
 not `console` or `aa` was a TAA mode), and `deband` when it was `on`; otherwise
-they say RESTART NEEDED too. `frame_pacing` (SCREEN SYNC), `fps`, `aspect`, `hud_width`, `fov`, `window_mode`,
+they say RESTART NEEDED too. `frame_pacing` (SCREEN SYNC), `fps`, `aspect`, `hud_width`, `window_mode`,
 `draw_distance`, `shadow_distance`, `opponent_cars`, `skip_intro` and the other start-up keys are read at start only.
 Rows come from a registry (`src/menu.h`: `ss_menu_register`) other parts add to; the key table in `src/menu.cpp`
 (`kKeys`: key, level, page, label, help) decides where and how each is shown. Log lines `[menu]`.

@@ -182,15 +182,20 @@ std::string Setting(const char* env, const char* key) {
 //   not moved to the edges one by one.) On a screen narrower than 16:9 only letterbox boxes the interface (16:9 with
 //   bars above and below); the other values keep the game's full screen there.
 // fov = <percent>   (default 100): the scene's vertical field of view in percent of the game's, 50..150.
-bool g_on = false;          // anything to do at all
 bool g_off = false;         // aspect = 16:9: the game's own shape (fov alone may still act)
 bool g_fixed = false;       // aspect is a fixed shape
 double g_fixed_ratio = kConsole;
 double g_hud = kConsole;    // target shape of the interface box; 0 = the game's stretch
 bool g_hud_letterbox = false;  // hud_width = letterbox: a screen narrower than 16:9 (16:10) is letterboxed too
-double g_fov = 1.0;         // fov / 100
-bool g_cam_on = false, g_ui_on = false;
+volatile LONG g_fov_pct = 100;  // fov percent (50..150); updated live from the settings overlay (ss_aspect_apply)
+volatile LONG g_fov_gen = 0;    // bumped whenever g_fov_pct changes, so paused cameras rebuild from their stock window
+bool g_ui_on = false;
 bool g_early = true;        // aspect_culling (test switch, default true): widen inside the game's camera setup
+volatile LONG g_ready = 0;  // ReadSettings finished and image base is the known 0x400000
+
+double FovFactor() { return static_cast<double>(g_fov_pct) / 100.0; }
+bool FovSet() { return g_fov_pct != 100; }
+bool CamOn() { return !g_off || FovSet(); }
 
 void ReadSettings() {
   std::string a = Setting("SS_ASPECT", "aspect");
@@ -220,27 +225,21 @@ void ReadSettings() {
     g_hud = r >= kConsole ? r : kConsole;
   }
   std::string f = Setting("SS_FOV", "fov");
-  if (!f.empty()) {
-    double p = atof(f.c_str());
-    if (p < 50) p = 50;
-    if (p > 150) p = 150;
-    g_fov = p / 100.0;
-  }
+  int pct = 100;
+  if (!f.empty() && aspectcore::ParseFovPercent(f.c_str(), &pct)) InterlockedExchange(&g_fov_pct, pct);
   std::string e = Setting("SS_ASPECT_CULLING", "aspect_culling");
   g_early = !(e == "false" || e == "off" || e == "0");
   g_off = off;
-  g_cam_on = !off || std::fabs(g_fov - 1.0) > 1e-6;
   g_ui_on = !off && g_hud > 0;
-  g_on = g_cam_on || g_ui_on;
-  if (off && !g_cam_on) {
+  if (off && !CamOn()) {
     ss_log("[aspect] aspect = 16:9: the PC build's own picture (horizontal field of view of 16:9, stretched interface)");
   } else {
     char shape[32];
     if (off) snprintf(shape, sizeof shape, "16:9 (off)");
     else if (g_fixed) snprintf(shape, sizeof shape, "%.4f", g_fixed_ratio);
     else snprintf(shape, sizeof shape, "auto (the back buffer's)");
-    ss_log("[aspect] aspect %s, hud_width %s, fov %.0f%%%s", shape, g_hud > 0 ? (g_hud_letterbox ? "letterbox" : std::fabs(g_hud - kConsole) < 0.001 ? "16:9" : h.c_str()) : "full",
-           g_fov * 100.0, g_early ? "" : ", aspect_culling false (the scene widened after the update only)");
+    ss_log("[aspect] aspect %s, hud_width %s, fov %ld%%%s", shape, g_hud > 0 ? (g_hud_letterbox ? "letterbox" : std::fabs(g_hud - kConsole) < 0.001 ? "16:9" : h.c_str()) : "full",
+           g_fov_pct, g_early ? "" : ", aspect_culling false (the scene widened after the update only)");
   }
 }
 
@@ -259,12 +258,10 @@ double ScreenRatio(int w, int h) {
   return (w > 0 && h > 0) ? double(w) / double(h) : kConsole;
 }
 
-bool FovSet() { return std::fabs(g_fov - 1.0) > 1e-6; }
-
 // Whether the scene's cameras change at all on a back buffer of w x h: fov, a screen wider than 16:9 (Hor+), or a
 // fixed shape that is not the buffer's. A 16:9 or 16:10 screen at fov 100 keeps the game's own picture.
 bool CamWanted(int w, int h) {
-  if (!g_cam_on) return false;
+  if (!CamOn()) return false;
   if (FovSet()) return true;
   if (g_off) return false;
   const double A = ScreenRatio(w, h);
@@ -288,6 +285,8 @@ bool UiWanted(int w, int h) { return BoxShape(ScreenRatio(w, h)) > 0; }
 // ================================================================================================ the scene
 bool g_cam_checked = false, g_cam_ok = false;
 float g_last_w[2] = {}, g_last_h[2] = {};
+float g_orig_w[2] = {}, g_orig_h[2] = {}, g_orig_c[2] = {};  // the game's own window + shape before our rewrite (for live fov while paused)
+LONG g_applied_gen[2] = {-1, -1};
 uint32_t g_cam_fixes = 0;
 
 using CamFn = void(__attribute__((thiscall)) *)(void*);
@@ -339,10 +338,16 @@ void SetShape(float v) {
 }
 
 void FixCameras() {
-  if (!g_cam_on) return;
+  if (!g_ready) return;
   int bw = 0, bh = 0;
   if (!BackBuffer(bw, bh)) return;
-  if (!CamWanted(bw, bh) || !CheckCameraCode()) {  // the game's picture is right
+  const LONG gen = g_fov_gen;
+  const double fov = FovFactor();
+  const bool fov_set = std::fabs(fov - 1.0) > 1e-6;
+  const bool wanted = CamWanted(bw, bh);
+  const bool need_restore = !wanted && g_cam_ok &&
+                            ((g_last_w[0] > 0 && g_applied_gen[0] != gen) || (g_last_w[1] > 0 && g_applied_gen[1] != gen));
+  if ((!wanted && !need_restore) || !CheckCameraCode()) {  // the game's picture is right
     if (g_shape > 0) SetShape(0);
     return;
   }
@@ -365,27 +370,43 @@ void FixCameras() {
     if (flags[kCamOrtho] || flags[kCamCustom]) continue;
     const float W = RdF(cam), H = RdF(cam + 4);
     if (!(W > 0.0f && H > 0.0f && W < 100.0f && H < 100.0f)) continue;
-    if (W == g_last_w[i] && H == g_last_h[i]) continue;  // ours, from an earlier call
+    const bool ours = W == g_last_w[i] && H == g_last_h[i];
+    if (ours && g_applied_gen[i] == gen) continue;  // ours, and fov has not changed since
+    float w_in = W, h_in = H, c_in = C;
+    if (ours) {
+      // Paused or between updates: rebuild from the game's last window so repeated live fov steps never compound.
+      if (!(g_orig_w[i] > 0.0f && g_orig_h[i] > 0.0f && g_orig_c[i] > 0.0f)) continue;
+      w_in = g_orig_w[i];
+      h_in = g_orig_h[i];
+      c_in = g_orig_c[i];
+    } else {
+      g_orig_w[i] = W;
+      g_orig_h[i] = H;
+      g_orig_c[i] = C;
+    }
     // The game's camera: width = 2 tan(fov/2) * c, height = width / b, with b the view's buffer shape and c the shape
     // 0x794370 gave for 16:9 (16/9, or C while aspect_culling is on), both scaled by the same split-screen factor s.
     // Anything else was not made by that code: left alone.
-    const double s = (double(W) / double(H)) / B;
+    const double s = (double(w_in) / double(h_in)) / B;
     if (std::fabs(s - 1.0) > 0.01 && std::fabs(s - 0.5) > 0.005 && std::fabs(s - 2.0) > 0.02) continue;
     const double d = kConsole * s, a = A * s;
-    const double t2 = double(W) / (double(C) * s);  // 2 tan(fov/2): the 16:9 picture's vertical window
+    const double t2 = double(w_in) / (double(c_in) * s);  // 2 tan(fov/2): the 16:9 picture's vertical window
     // Wider than 16:9: the 16:9 picture's vertical field; narrower (or aspect = 16:9): the game's own.
     double h1 = g_off ? t2 * d / (B * s) : a >= d ? t2 : t2 * d / a;
-    if (std::fabs(g_fov - 1.0) > 1e-6) {
+    if (fov_set) {
       const double v0 = 2.0 * std::atan(h1 / 2.0);
-      double v = v0 * g_fov;
+      double v = v0 * fov;
       if (v > 170.0 * kPi / 180.0) v = 170.0 * kPi / 180.0;
       const double h2 = 2.0 * std::tan(v / 2.0);
       if (i == 0) g_fov_k = h2 / h1;
       h1 = h2;
+    } else if (i == 0) {
+      g_fov_k = 1.0;
     }
     const float nw = float(h1 * a), nh = float(h1);
-    g_last_w[i] = nw;
-    g_last_h[i] = nh;
+    g_last_w[i] = wanted ? nw : 0.0f;
+    g_last_h[i] = wanted ? nh : 0.0f;
+    g_applied_gen[i] = gen;
     const bool same = std::fabs(nw / W - 1.0f) < 1e-5f && std::fabs(nh / H - 1.0f) < 1e-5f;
     if (!same) {
       WrF(cam, nw);
@@ -397,8 +418,12 @@ void FixCameras() {
     if (g_cam_fixes++ == 0)
       ss_log("[aspect] first camera widened: view %u, buffer %dx%d, screen %.3f, built with shape %.4f, window %.4f x %.4f -> %.4f x %.4f%s "
              "(vertical %.1f -> %.1f deg, horizontal %.1f -> %.1f deg)",
-             i, bw, bh, A, C, W, H, nw, nh, same ? " (the game's own, no rebuild)" : "", 2.0 * std::atan(H / 2.0) * 180.0 / kPi,
-             2.0 * std::atan(nh / 2.0) * 180.0 / kPi, 2.0 * std::atan(W / 2.0) * 180.0 / kPi, 2.0 * std::atan(nw / 2.0) * 180.0 / kPi);
+             i, bw, bh, A, c_in, w_in, h_in, nw, nh, same ? " (the game's own, no rebuild)" : "", 2.0 * std::atan(h_in / 2.0) * 180.0 / kPi,
+             2.0 * std::atan(nh / 2.0) * 180.0 / kPi, 2.0 * std::atan(w_in / 2.0) * 180.0 / kPi, 2.0 * std::atan(nw / 2.0) * 180.0 / kPi);
+  }
+  if (!wanted) {
+    if (g_shape > 0) SetShape(0);
+    return;
   }
   // The next update's cameras: built by the game at the final width (or a bit wider: a frustum that holds the final one
   // culls nothing that is seen). The width has to cover the screen's shape, and the buffer's when a fixed aspect is
@@ -406,9 +431,9 @@ void FixCameras() {
   // by the last camera's factor, with 1 % to spare for the game's own field-of-view changes between two frames.
   if (g_early) {
     double c = std::max(std::max(A, B), kConsole);
-    if (std::fabs(g_fov - 1.0) > 1e-6) c *= g_fov_k * 1.01;
+    if (fov_set) c *= g_fov_k * 1.01;
     const float cf = float(c);
-    if (g_shape <= 0 || std::fabs(cf / g_shape - 1.0f) > (std::fabs(g_fov - 1.0) > 1e-6 ? 0.004f : 1e-6f)) SetShape(cf);
+    if (g_shape <= 0 || std::fabs(cf / g_shape - 1.0f) > (fov_set ? 0.004f : 1e-6f)) SetShape(cf);
   }
 }
 
@@ -820,13 +845,14 @@ void EngineValues(double a) {
 DWORD WINAPI AspectWorker(LPVOID) {
   if (!ss_conf_present()) return 0;  // no conf file: the DLL does nothing
   ReadSettings();
-  if (!g_on) return 0;
   if (GetModuleHandleA(nullptr) != reinterpret_cast<HMODULE>(0x400000)) {
     ss_log("[aspect] unexpected image base; nothing done");
     return 0;
   }
-  // Nothing is hooked until the back buffer's shape asks for it (a 16:9 screen at fov 100, or 16:10 with the
-  // defaults, gets no hook at all). The device can be re-created (resolution change): keep looking.
+  InterlockedExchange(&g_ready, 1);
+  // Nothing is hooked until the back buffer's shape or fov asks for it (a 16:9 screen at fov 100, or 16:10 with the
+  // defaults, gets no hook at all; a live fov change installs BeginSceneHook on the next tick). The device can be
+  // re-created (resolution change): keep looking.
   int seen_w = 0, seen_h = 0;
   for (;;) {
     int bw = 0, bh = 0;
@@ -851,6 +877,19 @@ DWORD WINAPI AspectWorker(LPVOID) {
 
 // patch.cpp: the frame step calls this right after the game's update (before the render).
 void ss_aspect_after_update() { FixCameras(); }
+
+// menu.cpp: live fov from the settings overlay (render thread).
+bool ss_aspect_apply(const char* key, const char* value) {
+  if (!key || strcmp(key, "fov") != 0) return false;
+  if (!g_ready) return false;
+  int pct = 100;
+  if (!aspectcore::ParseFovPercent(value, &pct)) return false;
+  if (InterlockedExchange(&g_fov_pct, pct) != pct) {
+    InterlockedIncrement(&g_fov_gen);
+    ss_log("[aspect] fov = %d%% (live)", pct);
+  }
+  return true;
+}
 
 void ss_aspect_start() {
   InitializeCriticalSection(&g_cs);

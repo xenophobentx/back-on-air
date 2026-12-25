@@ -415,7 +415,7 @@ void RegisterBuiltins() {
   Register(MenuChoiceRow("hud_width", "HUD WIDTH", MENU_PAGE_DISPLAY, MENU_RESTART, "16:9",
                          {{"16:9", "16:9"}, {"21:9", "21:9"}, {"full", "STRETCHED"}, {"letterbox", "16:9 ALSO ON 16:10"}}, nullptr),
            false);
-  Register(MenuNumberRow("fov", "FIELD OF VIEW", MENU_PAGE_DISPLAY, MENU_RESTART, "100", 50, 150, 5, "%", nullptr), false);
+  Register(MenuNumberRow("fov", "FIELD OF VIEW", MENU_PAGE_DISPLAY, MENU_LIVE, "100", 50, 150, 5, "%", ss_aspect_apply), false);
   Register(MenuChoiceRow("slow_half_steps", "SLOW MOTION", MENU_PAGE_DISPLAY, MENU_LIVE, "true",
                          {{"true", "SMOOTH"}, {"playback", "SMOOTH, ALSO REPLAYS"}, {"false", "30 FPS"}}, ss_patch_apply),
            false);

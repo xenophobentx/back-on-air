@@ -4,11 +4,32 @@
 
 #pragma once
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace aspectcore {
 
 constexpr double kConsole = 16.0 / 9.0;
+constexpr int kFovMin = 50;
+constexpr int kFovMax = 150;
+
+// Parses a fov setting ("50".."150", default 100 when empty/invalid) and clamps it to [kFovMin, kFovMax].
+// Returns false only when the string is non-empty and not a number.
+inline bool ParseFovPercent(const char* s, int* out) {
+  if (!out) return false;
+  if (!s || !*s) {
+    *out = 100;
+    return true;
+  }
+  char* end = nullptr;
+  const double v = std::strtod(s, &end);
+  if (end == s || !std::isfinite(v)) return false;
+  int p = static_cast<int>(std::lround(v));
+  if (p < kFovMin) p = kFovMin;
+  if (p > kFovMax) p = kFovMax;
+  *out = p;
+  return true;
+}
 
 // A screen of shape a is wider than 16:9 (a 0.1 % margin: 1920x1080, 2560x1440, 1280x800 are not).
 inline bool Wider(double a) { return a > kConsole * 1.001; }
