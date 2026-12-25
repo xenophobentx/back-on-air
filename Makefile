@@ -14,7 +14,7 @@ dist: build/dinput8.dll
 installtest:
 	sh tools/dist/test-install.sh build/installtest/sh
 	sh tools/dist/test-install-ps1.sh build/installtest/ps1
-.PHONY: all clean dist installtest arkscantest onlinetest tunneltest keyrepeattest padsplittest blurtest aspecttest extrastest
+.PHONY: all clean dist installtest arkscantest onlinetest tunneltest keyrepeattest padsplittest blurtest aspecttest extrastest tonemaptest
 clean:
 	rm -rf build
 glyphtest: build/glyphtest
@@ -69,3 +69,8 @@ extrastest: build/extrastest
 build/extrastest: test/extrastest.cpp src/extras_core.h
 	mkdir -p build
 	c++ -std=c++17 -O2 -Wall -Wextra -o $@ test/extrastest.cpp
+tonemaptest: build/tonemaptest
+	./build/tonemaptest
+build/tonemaptest: test/tonemaptest.cpp src/tonemap_core.h
+	mkdir -p build
+	c++ -std=c++17 -O2 -Wall -Wextra -o $@ test/tonemaptest.cpp

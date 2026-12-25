@@ -369,6 +369,11 @@ vignette = game
 screen_gradient = game
 lens_flare = game
 
+# Film tone mapping on the float HDR scene before 8-bit clipping (SDR only; automatically off while HDR10 is active):
+# game = the game's original 2010 tone mapper; aces = ACES Filmic; agx = AgX (clean, hue-preserving highlights);
+# agx_punchy = AgX with more contrast and saturation. Changes at once from the menu. (SS_TONEMAP)
+tonemap = game
+
 # Camera shake from explosions and Power Plays (the game's DisallowAllCameraShake switch): game = on, off = no shake.
 # Camera only, online-safe. Changes at once from the menu. (SS_EXPLOSION_SHAKE)
 explosion_shake = game

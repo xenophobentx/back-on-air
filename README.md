@@ -221,6 +221,7 @@ then, set `hdr = false` for a normal picture.
 | `vignette` | `game` | The darker picture corners: `game` (on), `off`. |
 | `screen_gradient` | `game` | The light band across the top of the picture: `game` (on), `off`. |
 | `lens_flare` | `game` | Sun and light flares: `game` (on), `off`. |
+| `tonemap` | `game` | Highlight roll-off on the float HDR scene (SDR only; off while HDR10 is active): `game` (original), `aces` (ACES Filmic), `agx` (AgX), `agx_punchy` (AgX with more contrast and saturation). |
 | `opponent_cars` | `console` | Opponent car detail: `pc` (as shipped), `console` (Xbox 360), `high`. |
 | `slipstream_fix` | `true` | The Xbox 360's draft streaks at the front of the car. |
 | `stream_pool` | `game` | Memory for streamed track detail: `game` (57 MB, as the PC release and the Xbox 360) or `70` (MB). More room means far objects drop to low detail less often. Held back by itself when the game's 512 slots run short. From the next race. |

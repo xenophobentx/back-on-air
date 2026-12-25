@@ -930,8 +930,9 @@ IDirect3DPixelShader9* Original(IDirect3DPixelShader9* ps) {
   OriginalEntry& e = g_original_cache[(reinterpret_cast<uintptr_t>(ps) >> 4) & 511];
   if (e.ps == ps) return e.o;
   IDirect3DPixelShader9* const key = ps;
-  for (int i = 0; i < 3 && ps; ++i) {
-    IDirect3DPixelShader9* o = static_cast<IDirect3DPixelShader9*>(ss_blur_original(ss_deband_original(ss_lodfade_original(ss_shadowsmooth_original(ps)))));
+  for (int i = 0; i < 4 && ps; ++i) {
+    IDirect3DPixelShader9* o = static_cast<IDirect3DPixelShader9*>(
+        ss_blur_original(ss_tonemap_original(ss_deband_original(ss_lodfade_original(ss_shadowsmooth_original(ps))))));
     if (o == ps) break;
     ps = o;
   }

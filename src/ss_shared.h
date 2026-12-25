@@ -73,6 +73,8 @@ void* ss_lodfade_original(void* ps);       // lodfade.cpp: the game's shader beh
 void ss_deband_start();                   // deband.cpp: the tone mapper's and grade's dither (its own thread when wanted)
 void* ss_deband_original(void* ps);       // deband.cpp: the game's shader behind one of its dither variants, else ps
 bool ss_deband_on();                      // deband.cpp: postfx.cpp's 8-bit writes add the same dither
+void ss_tonemap_start();                  // tonemap.cpp: live filmic tone mapping (game | aces | agx | agx_punchy)
+void* ss_tonemap_original(void* ps);      // tonemap.cpp: the shader behind one of its tone mapper variants, else ps
 float ss_lodfade_drawing(int* old);       // lodfade.cpp: the share of the masked draw under way (-1: none), *old = the old mesh
 void ss_quality_present();                // quality.cpp: from the present hook: the props' draw distance
 void ss_quality_scene_begin(void* device, bool jittered);  // quality.cpp: TAA's texture LOD bias from the update ...

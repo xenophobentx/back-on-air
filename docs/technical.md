@@ -709,6 +709,24 @@ and are left alone. HDR finds the tone mapper and the grade behind the variants.
 dithered. Off: nothing is hooked. The menu (GRAPHICS, SMOOTH GRADIENTS) changes it at once when it was on at start. Log lines
 `[deband]`.
 
+### Tone mapping (`tonemap`; `src/tonemap.cpp`, `src/tonemap_core.h`)
+
+`tonemap = game | aces | agx | agx_punchy` (default `game`; overlay GRAPHICS > TONE MAPPING; `SS_TONEMAP`). Replaces the
+game's ps_3_0 tone mapper shader (`SSFilmicToneMapper_Consts` / `SSToneMapper_Consts`) at `SetPixelShader` (slot 107,
+chained via `ss_write_word`) with an HLSL variant compiled off-thread by `shadercache.cpp`. Runs directly on the
+16-bit float HDR scene before 8-bit clipping, with zero extra render passes and zero extra VRAM:
+
+* `game`: untouched (the hook exits immediately with no work and no `AddRef` calls).
+* `aces`: Stephen Hill's fitted ACES (sRGB → AP1 → RRT+ODT → sRGB).
+* `agx`: Troy Sobotka's AgX (base look) for hue-preserving highlight roll-off without doubling the game LUT's contrast.
+* `agx_punchy`: AgX with the Punchy look (more contrast and saturation).
+
+Exposure is anchored to the game's own mid-grey (`L = 0.18`) using the track's live tone-mapper constants, bloom
+(`SSBloomAdd_tex` / `SSBloomAdd_Curve`) and linear vs gamma output are preserved, and interleaved gradient noise
+dithering is applied when `deband` is on. Automatically steps aside while HDR10 output (`ss_hdr_active()`) is active,
+and caches non-tone-mapper shaders in a bounded 512-entry FIFO with `Release()` on eviction. Tested by `make tonemaptest`.
+Log lines `[tonemap]`.
+
 ### The game's QUALITY option on the Steam Deck
 
 Keep the game's post-processing (QUALITY) on High on the Deck; Very High draws at 4x the pixels. The game's Very High is
