@@ -13,6 +13,7 @@ enum MenuPage {
   MENU_PAGE_DISPLAY,     // frame rate, screen sync, window, picture shape, slow motion
   MENU_PAGE_HDR,         // the hdr_* rows (only where the swap chain can do HDR10)
   MENU_PAGE_GRAPHICS,    // anti-aliasing, sharpening, texture filtering, distances, shadows
+  MENU_PAGE_COLOR,       // 3D LUT colour grading presets and sliders
   MENU_PAGE_AUDIO,       // the main volumes, reverb, sound mix
   MENU_PAGE_CONTROLLER,  // vibration, dead zones, button icons
   MENU_PAGE_GAME,        // intro, main menu, save backups, the Options-screen prompt
@@ -48,6 +49,8 @@ struct MenuRow {
   const char* unit;      // number rows: shown after the number ("%"), or ""
   MenuApplyFn apply;     // live rows; null for restart rows
   const char* (*status)();  // action rows: the text shown in place of OPEN (progress, result), or null
+  bool (*disabled)();       // optional: true dims the row and ignores left/right changes
+  const char* (*display_value)();  // optional: read-only text shown while disabled
 };
 
 // Adds a row, or replaces the row with the same key. Safe from static initialisers of other files

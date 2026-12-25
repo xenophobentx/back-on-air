@@ -208,6 +208,27 @@ const KeyInfo kKeys[] = {
     {"lod_smoothing", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "POP-IN FADE", "Fades scenery in and out instead of letting it pop."},
     {"opponent_cars", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "OPPONENT CAR DETAIL", "How detailed the other cars are at a distance."},
     {"deband", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SMOOTH GRADIENTS", "Removes the visible steps in dark skies, fog and glow."},
+    // COLOR
+    {"color_grade", LEVEL_PLAYER, MENU_PAGE_COLOR, "COLOR GRADING",
+     "Replaces the game's yellow/oversaturated 3D colour cube in real time. Neutral removes the track filter; Custom unlocks the sliders below; LUT File loads color_lut."},
+    {"color_exposure", LEVEL_PLAYER, MENU_PAGE_COLOR, "EXPOSURE",
+     "Overall brightness in stops (Custom preset). 0 is neutral."},
+    {"color_contrast", LEVEL_PLAYER, MENU_PAGE_COLOR, "CONTRAST",
+     "Picture contrast around midtones (Custom preset). 100% is neutral."},
+    {"color_highlights", LEVEL_PLAYER, MENU_PAGE_COLOR, "HIGHLIGHTS",
+     "Bright areas such as sky and explosions (Custom preset). Negative tames bright highlights."},
+    {"color_shadows", LEVEL_PLAYER, MENU_PAGE_COLOR, "SHADOWS",
+     "Dark areas such as tunnels and road shadows (Custom preset). Positive lifts dark areas."},
+    {"color_gamma", LEVEL_PLAYER, MENU_PAGE_COLOR, "GAMMA",
+     "Midtone brightness (Custom preset). 100% is neutral."},
+    {"color_saturation", LEVEL_PLAYER, MENU_PAGE_COLOR, "SATURATION",
+     "Overall colour intensity (Custom preset). 100% is neutral."},
+    {"color_vibrance", LEVEL_PLAYER, MENU_PAGE_COLOR, "VIBRANCE",
+     "Smart saturation: boosts muted colours more than already-vivid reds and fire (Custom preset)."},
+    {"color_temperature", LEVEL_PLAYER, MENU_PAGE_COLOR, "TEMPERATURE",
+     "White balance shift (Custom preset). Negative is cooler (less yellow), positive is warmer."},
+    {"color_tint", LEVEL_PLAYER, MENU_PAGE_COLOR, "TINT",
+     "Green/magenta tint shift (Custom preset). 0 is neutral."},
     // picture.cpp registers these five and explosion_shake (GAME)
     {"motion_blur", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "MOTION BLUR",
      "The speed blur. As at 30 FPS keeps it as long at 60 and 120 fps as the game was made for. Only at the game's "
@@ -383,7 +404,7 @@ const ValueAlias kAliases[] = {
     {"pipeline_warmup", "false", "off"},
 };
 
-const char* const kPageNames[MENU_PAGE_COUNT] = {"DISPLAY", "HDR", "GRAPHICS", "AUDIO", "CONTROLLER", "GAME", "ADVANCED", "DEVELOPER"};
+const char* const kPageNames[MENU_PAGE_COUNT] = {"DISPLAY", "HDR", "GRAPHICS", "COLOR", "AUDIO", "CONTROLLER", "GAME", "ADVANCED", "DEVELOPER"};
 
 // --------------------------------------------------------------------------------- the built-in rows
 
@@ -789,7 +810,7 @@ void Apply(Item& it, const std::string& v) {
 
 void Step(Item& it, int dir) {
   const MenuRow& r = it.row;
-  if (IsAction(r)) return;
+  if (IsAction(r) || (r.disabled && r.disabled())) return;
   const std::string& cur = it.value;
   std::string next;
   if (IsNumber(r)) {
@@ -1307,16 +1328,19 @@ void Layout(float W, float H) {
       AddQuad(x0 + pad - 10 * u, y, 4 * u, row_h - 2 * u, kOrange);
     }
     const std::string label = it.row.label;
-    AddText(g_gfx.body, label, x0 + pad + 4 * u, y, pw * 0.6f, row_h, mid | DT_LEFT, focus ? kWhite : kGrey);
+    const bool locked = it.row.disabled && it.row.disabled();
+    const DWORD col = locked ? kDim : (focus ? kWhite : kGrey);
+    AddText(g_gfx.body, label, x0 + pad + 4 * u, y, pw * 0.6f, row_h, mid | DT_LEFT, col);
     const float lw = static_cast<float>(TextWidth(g_gfx.body, label));
     if (NeedsRestart(it)) {
       AddText(g_gfx.small, "RESTART NEEDED", x0 + pad + 4 * u + lw + 12 * u, y, 200 * u, row_h, mid | DT_LEFT, kOrange);
     } else if (it.row.acts == MENU_RESTART) {
       AddText(g_gfx.small, "RESTART", x0 + pad + 4 * u + lw + 12 * u, y, 200 * u, row_h, mid | DT_LEFT, kDim);
     }
-    std::string v = ValueText(it, it.value);
-    if (focus) v = "<<  " + v + "  >>";
-    AddText(g_gfx.body, v, x0 + pw * 0.45f, y, pw * 0.55f - pad, row_h, mid | DT_RIGHT, focus ? kWhite : kGrey);
+    const char* ov = (locked && it.row.display_value) ? it.row.display_value() : nullptr;
+    std::string v = ov ? std::string(ov) : ValueText(it, it.value);
+    if (focus && !locked) v = "<<  " + v + "  >>";
+    AddText(g_gfx.body, v, x0 + pw * 0.45f, y, pw * 0.55f - pad, row_h, mid | DT_RIGHT, col);
     y += row_h;
   }
   if (g_scroll > 0) AddText(g_gfx.small, "MORE", x0 + pad, y0 + head - 26 * u, inner, 18 * u, mid | DT_RIGHT, kDim);

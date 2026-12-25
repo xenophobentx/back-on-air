@@ -71,6 +71,7 @@ bool ss_frame_wanted_above_30();          // patch.cpp: fps asks for 60 or more 
 void* ss_shadowsmooth_original(void* ps);  // shadowsmooth.cpp: the game's shader behind one of our variants, else ps
 void* ss_lodfade_original(void* ps);       // lodfade.cpp: the game's shader behind one of its dither variants, else ps
 void ss_deband_start();                   // deband.cpp: the tone mapper's and grade's dither (its own thread when wanted)
+void ss_colorgrade_start();               // colorgrade.cpp: 3D LUT colour grading presets, custom sliders, and .cube files
 void* ss_deband_original(void* ps);       // deband.cpp: the game's shader behind one of its dither variants, else ps
 bool ss_deband_on();                      // deband.cpp: postfx.cpp's 8-bit writes add the same dither
 float ss_lodfade_drawing(int* old);       // lodfade.cpp: the share of the masked draw under way (-1: none), *old = the old mesh
