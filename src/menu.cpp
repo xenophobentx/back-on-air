@@ -207,6 +207,8 @@ const KeyInfo kKeys[] = {
      "Hides the line in front of the car where sharp shadows turn into soft ones."},
     {"lod_smoothing", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "POP-IN FADE", "Fades scenery in and out instead of letting it pop."},
     {"opponent_cars", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "OPPONENT CAR DETAIL", "How detailed the other cars are at a distance."},
+    {"car_textures", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "CAR TEXTURES",
+     "Keeps composite car paint, liveries and decals uncompressed (32-bit 1024x2048) in races instead of re-compressing to DXT1."},
     {"deband", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SMOOTH GRADIENTS", "Removes the visible steps in dark skies, fog and glow."},
     // picture.cpp registers these five and explosion_shake (GAME)
     {"motion_blur", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "MOTION BLUR",
@@ -456,6 +458,9 @@ void RegisterBuiltins() {
            false);
   Register(MenuChoiceRow("opponent_cars", "OPPONENT CAR DETAIL", MENU_PAGE_GRAPHICS, MENU_RESTART, "console",
                          {{"pc", "LOW (PC ORIGINAL)"}, {"console", "NORMAL (XBOX 360)"}, {"high", "HIGH"}}, nullptr),
+           false);
+  Register(MenuChoiceRow("car_textures", "CAR TEXTURES", MENU_PAGE_GRAPHICS, MENU_RESTART, "game",
+                         {{"game", "GAME (DXT1)"}, {"uncompressed", "UNCOMPRESSED"}}, nullptr),
            false);
   // Live only while deband.cpp's SetPixelShader hook is in (on at start); else RESTART NEEDED.
   Register(MenuChoiceRow("deband", "SMOOTH GRADIENTS", MENU_PAGE_GRAPHICS, MENU_LIVE, "on", {{"off", "OFF"}, {"on", "ON"}}, ss_deband_apply),

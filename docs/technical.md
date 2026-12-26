@@ -1329,6 +1329,20 @@ parts:
   untested, and the DLL has no tunnel to the relay port yet, plan section 4); private games with invitations are
   refused and the friends list is empty, so a race needs 3 players in a public lobby; no leaderboards.
 
+### Uncompressed car liveries and decals (`car_textures`; `src/cartex.cpp`)
+
+Before a race starts (`ss_game_state == 1`), `VehicleCompositor` (`0x7966C0`) allocates one `D3DPOOL_MANAGED` `DXT1`
+texture (`Levels = 0`) per car (`1024x2048` for the player in single-player, `1024x1024` for AI opponents and split
+screen). For each car in order it composites the base `_bodyPaint` texture, racing number, badges and decals into an
+uncompressed `1024x2048` `A8R8G8B8` render target, builds its mip levels with point-filtered `StretchRect` calls from
+level 0, and reads each level back via `GetRenderTargetData` for the CPU DXT1 compressor thread.
+
+With `car_textures = uncompressed`, `src/cartex.cpp` wraps `CreateTexture`, `GetRenderTargetData` and `SetTexture` on
+the `IDirect3DDevice9` vtable (no executable addresses patched; works on EN/RU/PL builds and both native D3D9 and
+DXVK/Vulkan): each `1024x2048` `A8R8G8B8` readback triggers a GPU-only clone into a `D3DPOOL_DEFAULT` `A8R8G8B8`
+texture with cascaded `D3DTEXF_LINEAR` mip generation (`0 MB` in 32-bit process VA, full `1024x2048` for player and
+AI), substituted in `SetTexture` and released on return to the front end or before `Device::Reset`.
+
 ## Findings from Glimpse-Fix
 
 Glimpse-Fix (frankyfife, GPL-3.0) was read for findings only; no code was copied. Each address was then read again in

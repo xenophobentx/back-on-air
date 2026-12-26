@@ -144,6 +144,10 @@ void ss_glyphs_before_reset();            // from display.cpp's Reset wrap: the 
 bool ss_shadowres_wanted();               // display.cpp hooks CreateDevice for it
 void ss_shadowres_device(void* device);   // from display.cpp's CreateDevice wrap, before the game has the device
 void ss_shadowres_after_reset();          // from display.cpp's Reset wrap, after a Reset that worked
+// cartex.cpp: car_textures, uncompressed / higher-resolution composite car liveries and decals.
+bool ss_cartex_wanted();
+void ss_cartex_device(void* device);
+void ss_cartex_before_reset();
 // pipewarm.cpp: pipeline_warmup (SSPC-35): DXVK's graphics pipelines of a level made at its load screen.
 bool ss_pipewarm_wanted();                // display.cpp hooks CreateDevice for it
 void ss_pipewarm_start();                 // patch.cpp at start, after env.*: DXVK_CONFIG numCompilerThreads with pre-compile on

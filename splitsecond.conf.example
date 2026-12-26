@@ -388,6 +388,11 @@ lod_smoothing = on
 # near body for every opponent in the near range and full textures on every car; pc = as the PC release ships. (SS_CAR_DETAIL)
 opponent_cars = console
 
+# Composite car paint, liveries and decals in races: game = the game's CPU-compressed DXT1 textures (1024x2048 player,
+# 1024x1024 AI / split screen); uncompressed = keeps the 32-bit 1024x2048 A8R8G8B8 GPU render target with linear-filtered
+# mipmaps for every car (~85 MB VRAM, 0 MB 32-bit process RAM). Needs a restart. (SS_CAR_TEXTURES)
+car_textures = game
+
 # The draft streaks at the front of the car (the Xbox 360's slipstream effect, missing on PC): true rebuilds the
 # streaks' texture from the PC data as it loads (8 of its 16 frames are missing and the rest half height in the PC
 # files) and sets the one misplaced byte that makes the streaks move with the car. Files are not changed. Read at

@@ -406,6 +406,7 @@ HRESULT WINAPI HookReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
   const int before = g_track ? AliveCount() : 0;
   ss_hdr_before_reset(dev);  // the HDR passes' default-pool objects (hdr.cpp)
   ss_glyphs_before_reset();  // glyphs.cpp lets go of the default-pool prompt textures it holds
+  ss_cartex_before_reset();  // cartex.cpp lets go of its default-pool uncompressed car textures
   const bool other_format = g_bb_format != D3DFMT_UNKNOWN && pp->BackBufferFormat != g_bb_format;
   HRESULT hr = g_test_refuse == 2 && other_format ? D3DERR_INVALIDCALL : o_reset(dev, &mine);
   if (FAILED(hr) && other_format) {
@@ -633,6 +634,7 @@ HRESULT WINAPI HookCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE type, 
     ss_hdr_device_created(dev, static_cast<unsigned>(mine.BackBufferFormat));  // hdr.cpp's two slots, before the game has the device
     ss_glyphs_device(dev);  // glyphs.cpp: the texture hooks, before the game loads its prompt textures
     ss_shadowres_device(dev);  // shadowres.cpp: shadow_resolution, before the game makes its shadow atlas
+    ss_cartex_device(dev);     // cartex.cpp: car_textures hooks
     g_hwnd = win;
     if (g_mode != WM_FULLSCREEN) LayOutWindow(win, mine.BackBufferWidth, mine.BackBufferHeight);
     Subclass(focus ? focus : win);
@@ -805,7 +807,7 @@ void ss_display_start() {
   const bool fastest = ss_frame_immediate();
   if (g_mode == WM_FULLSCREEN && g_pause_on_focus_loss && !g_track && g_bb_format == D3DFMT_UNKNOWN && !vsync && !fastest &&
       g_game_vsync == GV_GAME && !ss_glyphs_wanted() && !ss_pipewarm_wanted() &&
-      !ss_shadowres_wanted())
+      !ss_shadowres_wanted() && !ss_cartex_wanted())
     return;  // nothing at all (glyphs.cpp wants the device as it is made: the prompt textures load right after)
   InitializeCriticalSection(&g_lock);
   if (g_extra_w) ss_log("[display] extra_resolution %ux%u (a mode added to the game's list)", g_extra_w, g_extra_h);
