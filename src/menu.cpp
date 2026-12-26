@@ -1115,6 +1115,7 @@ void ReleaseGfx() {
 
 HRESULT WINAPI ResetHook(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
   ReleaseGfx();  // a reset fails while state blocks or default-pool objects of ours are alive
+  ss_freecam_before_reset();
   return g_reset_orig(dev, pp);
 }
 
@@ -1474,12 +1475,14 @@ struct QuietDevice final : IDirectInputDevice8A {
   }
   HRESULT STDMETHODCALLTYPE GetDeviceState(DWORD cb, LPVOID data) override {
     HRESULT hr = in->GetDeviceState(cb, data);
-    if (SUCCEEDED(hr) && data && ss_menu_capturing()) memset(data, 0, cb);
+    const bool quiet = ss_menu_capturing() || (keyboard ? ss_freecam_capturing() : ss_freecam_capturing_mouse());
+    if (SUCCEEDED(hr) && data && quiet) memset(data, 0, cb);
     return hr;
   }
   HRESULT STDMETHODCALLTYPE GetDeviceData(DWORD cb, LPDIDEVICEOBJECTDATA od, LPDWORD n, DWORD flags) override {
     HRESULT hr = in->GetDeviceData(cb, od, n, flags);
-    if (SUCCEEDED(hr) && od && n && cb >= sizeof(DWORD) * 2 && ss_menu_capturing()) {
+    const bool quiet = ss_menu_capturing() || (keyboard ? ss_freecam_capturing() : ss_freecam_capturing_mouse());
+    if (SUCCEEDED(hr) && od && n && cb >= sizeof(DWORD) * 2 && quiet) {
       BYTE* base = reinterpret_cast<BYTE*>(od);
       DWORD kept = 0;
       for (DWORD i = 0; i < *n; ++i) {
@@ -1619,8 +1622,21 @@ GetKeyboardStateFn g_game_gks = nullptr;
 
 BOOL WINAPI QuietGetKeyboardState(PBYTE state) {
   const BOOL r = g_game_gks(state);
-  if (r && state && ss_menu_capturing()) memset(state, 0, 256);
-  if (r && state) ss_keyrepeat_keys(state);  // keyrepeat.cpp: the arrows mirrored onto the menu repeat rows' keys
+  if (r && state) {
+    if (ss_menu_capturing() || ss_freecam_capturing()) {
+      const BYTE alt = state[VK_MENU], lalt = state[VK_LMENU], ralt = state[VK_RMENU], f4 = state[VK_F4];
+      memset(state, 0, 256);
+      if ((alt & 0x80) && (f4 & 0x80)) {
+        state[VK_MENU] = alt;
+        state[VK_LMENU] = lalt;
+        state[VK_RMENU] = ralt;
+        state[VK_F4] = f4;
+      }
+    } else {
+      ss_freecam_filter_keys(state);
+    }
+    ss_keyrepeat_keys(state);  // keyrepeat.cpp: the arrows mirrored onto the menu repeat rows' keys
+  }
   return r;
 }
 
@@ -1706,6 +1722,7 @@ void ss_menu_pad_state(int index, unsigned short buttons, float lx, float ly) {
 }
 
 bool ss_menu_capturing() { return g_open || g_latch; }
+bool ss_menu_open() { return g_open; }
 
 void ss_menu_request_open(const char* how) {
   if (g_open || g_failed) return;

@@ -89,6 +89,7 @@ bool Site(uintptr_t site, uintptr_t va) {
 using PassFn = void(__attribute__((thiscall)) *)(void*, void*, void*, void*, void*, void*);
 
 float BlurFactor() {
+  if (ss_freecam_active()) return 0.0f;  // photo mode: suppress car-driven motion blur streaks
   const LONG b = g_blur;
   if (b == BLUR_OFF) return 0.0f;
   if (b == BLUR_GAME) return 1.0f;

@@ -1014,6 +1014,7 @@ long __stdcall PresentHook(void* dev, const void* a, const void* b, void* c, con
   ss_pipewarm_present(dev);  // pipewarm.cpp: pipeline_warmup's replay at the level load (before the overlay)
   ss_streampool_present();  // streampool.cpp: stream_pool's limit at a level load, the hold at 480 nodes
   ss_extras_present();  // extras.cpp: the unlock switches' bytes and the decal requests (data only)
+  ss_freecam_present(dev);  // freecam.cpp: input polling and F1-style side hints overlay
   ss_menu_present(dev);  // the settings overlay (menu.cpp): drawn over the finished picture while open
   ss_hdr_present(dev);   // HDR's output pass (hdr.cpp; hdr only), after the overlay; and the probe (hdr_probe only)
   ss_diag_present();     // diag.cpp: the first frame starts the [summary] block (one flag test after that)
@@ -1787,7 +1788,9 @@ uint32_t ENTRY DirectorWrap(void* self, void* arg) {
 
 uint32_t ENTRY CamCtlWrap(void* self, void* arg) {
   g_hfr.tick_calls = g_hfr.tick_calls + 1;
-  return reinterpret_cast<EmbFn>(kCamCtlFn)(self, arg);
+  const uint32_t r = reinterpret_cast<EmbFn>(kCamCtlFn)(self, arg);
+  ss_freecam_on_camctl();
+  return r;
 }
 
 bool HfrCode() {
@@ -2686,34 +2689,60 @@ uint32_t ENTRY StepReplacement(void* self) {
   const bool measured = g_hfr.on && sixty && self == reinterpret_cast<void*>(static_cast<uintptr_t>(kStates[5].obj));
   HfrSnap snap;
   if (measured) HfrBefore(snap);
+  const bool in_race_step = self == reinterpret_cast<void*>(static_cast<uintptr_t>(kStates[5].obj));
+  if (in_race_step) {
+    uintptr_t fc_race = 0;
+    if (const uintptr_t fc_ctrl = HfrController(&fc_race)) HfrSwap(fc_ctrl);
+    ss_freecam_before_update();
+  }
+  const bool fc_pause = in_race_step && ss_freecam_paused();
+  const float fc_scale = in_race_step ? (fc_pause ? 1e-5f : ss_freecam_timescale()) : 1.0f;
+  const bool fc_slow = in_race_step && (fc_pause || fc_scale < 0.999f);
   if (plan.action == SLOW_HOLD) {
     next = g_slow.last_next;  // held: the world stands still for this frame, the state does not change
     held = true;
   } else {
     const UpdateFn update = reinterpret_cast<UpdateFn>(orig[5]);
     if (plan.action != SLOW_RUN) {
-      // a half step: half the tick time (of the race's own scale)
+      // a half step: half the tick time (of the race's own scale, multiplied by freecam slow-mo if active)
       TlSwap(plan.race);
-      g_tl_units = 0.5 * scale;
-      g_ai_frac = hs.lever;
-      g_ai_units = double(plan.clock_ticks) * 0.5 * scale;
-      next = HalfStepUpdate(update, self, ticks, plan, 0.5f * scale, true);
+      g_tl_units = 0.5 * scale * fc_scale;
+      g_ai_frac = hs.lever || fc_slow;
+      g_ai_units = double(plan.clock_ticks) * 0.5 * scale * fc_scale;
+      next = HalfStepUpdate(update, self, ticks, plan, 0.5f * scale * fc_scale, true);
     } else if (hs.lever) {
       // a fast race: the tick is 1/g_rate s; the clock is put back when the race update is expected to run
       plan.ctrl = hs.ctrl;
       plan.race = hs.race;
       TlSwap(plan.race);
-      g_tl_units = scale;
+      g_tl_units = scale * fc_scale;
       g_ai_frac = true;
-      g_ai_units = double(plan.clock_ticks) * scale;
+      g_ai_units = double(plan.clock_ticks) * scale * fc_scale;
       ++g_hfr.lever_updates;
-      next = HalfStepUpdate(update, self, ticks, plan, scale, hs.cad == 1);
+      next = HalfStepUpdate(update, self, ticks, plan, scale * fc_scale, hs.cad == 1 || fc_slow);
+    } else if (fc_slow) {
+      // 60 fps race with freecam slow-motion (1/2, 1/5, 1/10, 1/20)
+      const uintptr_t ctrl = Rd(kController);
+      const uintptr_t race = (ctrl && Readable(ctrl, 0x18) && Rd(ctrl) == kControllerVt) ? Rd(ctrl + 0x14) : 0;
+      if (race && Readable(race, kRacePowerPlays + 4)) {
+        plan.ctrl = ctrl;
+        plan.race = race;
+        plan.clock_ticks = ticks;
+        TlSwap(plan.race);
+        g_tl_units = fc_scale;
+        g_ai_frac = true;
+        g_ai_units = double(ticks) * fc_scale;
+        next = HalfStepUpdate(update, self, ticks, plan, fc_scale, true);
+      } else {
+        next = update(self, ticks);
+      }
     } else {
       next = update(self, ticks);
     }
     g_ai_frac = false;
     g_tl_units = 1.0;
     ss_aspect_after_update();
+    ss_freecam_after_update();
     ss_postfx_after_update();
     g_slow.last_next = next;
     g_slow.last_self = self;
@@ -3535,6 +3564,7 @@ void ss_patch_start(HMODULE self) {
   ss_audio_start();
   ss_quality_start();
   ss_aspect_start();
+  ss_freecam_start();
   ss_ppicon_start();
   ss_extras_start();  // extras.cpp: unlock_all, bonus_content, pure_decal (memory only, off online)
   ss_keyrepeat_start();
