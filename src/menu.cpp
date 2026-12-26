@@ -208,6 +208,11 @@ const KeyInfo kKeys[] = {
     {"lod_smoothing", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "POP-IN FADE", "Fades scenery in and out instead of letting it pop."},
     {"opponent_cars", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "OPPONENT CAR DETAIL", "How detailed the other cars are at a distance."},
     {"deband", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SMOOTH GRADIENTS", "Removes the visible steps in dark skies, fog and glow."},
+    {"ssgi", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "GLOBAL ILLUMINATION (SSGI)",
+     "Screen-space global illumination: lit walls, signs and fires colour what is near them. Costs GPU time."},
+    {"ssgi_strength", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SSGI STRENGTH", "How much light the bounce adds."},
+    {"ssgi_saturation", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SSGI COLOR",
+     "How vivid the colour of the bounced light is, without changing its brightness."},
     // picture.cpp registers these five and explosion_shake (GAME)
     {"motion_blur", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "MOTION BLUR",
      "The speed blur. As at 30 FPS keeps it as long at 60 and 120 fps as the game was made for. Only at the game's "
@@ -319,6 +324,9 @@ const KeyInfo kKeys[] = {
     {"hfr_ticks", LEVEL_DEVELOPER, MENU_PAGE_DISPLAY, "SCRIPTED SEQUENCES", "hfr_ticks: above 60 fps. Per tick is the fault being fixed."},
     {"hfr_rewind", LEVEL_DEVELOPER, MENU_PAGE_DISPLAY, "REWIND ABOVE 60", "hfr_rewind: the rewind rings above 60 fps."},
     {"hfr_steering", LEVEL_DEVELOPER, MENU_PAGE_DISPLAY, "STEERING ABOVE 60", "hfr_steering: steering response above 60 fps."},
+    {"ssgi_gather", LEVEL_DEVELOPER, MENU_PAGE_GRAPHICS, "SSGI GATHER SIZE",
+     "ssgi_gather: the size the light is gathered at. Auto: quarter on low, half checkerboard on medium and high."},
+    {"ssgi_view", LEVEL_DEVELOPER, MENU_PAGE_GRAPHICS, "SSGI VIEW", "ssgi_view: shows the bounced light alone, to see blocks and flicker."},
     {"hdr_lift_test", LEVEL_DEVELOPER, MENU_PAGE_HDR, "LIGHT SOURCES TEST", "hdr_lift_test: which light sources the lift reaches."},
 };
 
@@ -358,6 +366,10 @@ const ValueInfo kValues[] = {
     {"aa", "smaa", nullptr, "Sharp, clean edges. The safe choice."},
     {"aa", "taa", nullptr, "Also calms shimmer on fences and wires, but can smear in motion."},
     {"aa", "taa_high", nullptr, "TAA after SMAA: cleaner where cars pass and places come into view. Can smear in motion."},
+    {"ssgi", "off", nullptr, "No bounce light: the game's own look."},
+    {"ssgi", "low", nullptr, "Light from up to 5 m away, few samples. For the Steam Deck and older cards."},
+    {"ssgi", "medium", nullptr, "Light from up to 8 m away."},
+    {"ssgi", "high", nullptr, "Light from up to 12 m away, most samples. For desktop graphics cards."},
     {"lod_smoothing", "high", nullptr, "Fades scenery in and out over a longer time instead of letting it pop."},
     {"save_backups", "0", "OFF", "No copies of your save are made."},
 };
@@ -460,6 +472,12 @@ void RegisterBuiltins() {
   // Live only while deband.cpp's SetPixelShader hook is in (on at start); else RESTART NEEDED.
   Register(MenuChoiceRow("deband", "SMOOTH GRADIENTS", MENU_PAGE_GRAPHICS, MENU_LIVE, "on", {{"off", "OFF"}, {"on", "ON"}}, ss_deband_apply),
            false);
+  // Live only while postfx.cpp's hooks are in, as aa.
+  Register(MenuChoiceRow("ssgi", "GLOBAL ILLUMINATION (SSGI)", MENU_PAGE_GRAPHICS, MENU_LIVE, "off",
+                         {{"off", "OFF"}, {"low", "LOW"}, {"medium", "MEDIUM"}, {"high", "HIGH"}}, ss_ssgi_apply),
+           false);
+  Register(MenuNumberRow("ssgi_strength", "SSGI STRENGTH", MENU_PAGE_GRAPHICS, MENU_LIVE, "100", 25, 300, 25, "%", ss_ssgi_apply), false);
+  Register(MenuNumberRow("ssgi_saturation", "SSGI COLOR", MENU_PAGE_GRAPHICS, MENU_LIVE, "100", 50, 200, 10, "%", ss_ssgi_apply), false);
   // SMAA's edge pass also reads the game's depth (postfx.cpp).
   onoff("smaa_predication", "SMAA: USE DEPTH", MENU_PAGE_ADVANCED, MENU_LIVE, "true", ss_postfx_apply);
   // The sun shadow filter's radius (shadowsmooth.cpp, a constant of the same variants): live while that hook is in.
@@ -505,6 +523,12 @@ void RegisterBuiltins() {
   // saves.cpp: how many dated copies of the save folder are kept beside the game (0 = off); the copy is made at start.
   Register(MenuNumberRow("save_backups", "SAVE BACKUPS", MENU_PAGE_GAME, MENU_RESTART, "10", 0, 50, 1, "", nullptr), false);
   // DEVELOPER: logs, the 120 fps work's switches (docs/plan-120fps.md), the PC release's slow-motion bug.
+  Register(MenuChoiceRow("ssgi_gather", "SSGI GATHER SIZE", MENU_PAGE_DEVELOPER, MENU_LIVE, "auto",
+                         {{"auto", "AUTO"}, {"half", "HALF"}, {"checker", "CHECKER"}, {"quarter", "QUARTER"}}, ss_ssgi_apply),
+           false);
+  Register(MenuChoiceRow("ssgi_view", "SSGI VIEW", MENU_PAGE_DEVELOPER, MENU_LIVE, "off",
+                         {{"off", "NORMAL"}, {"light", "LIGHT ONLY"}}, ss_ssgi_apply),
+           false);
   onoff("frame_log", "FRAME LOG", MENU_PAGE_DEVELOPER, MENU_LIVE, "false", ss_patch_apply);
   onoff("display_log", "DISPLAY LOG", MENU_PAGE_DEVELOPER, MENU_RESTART, "false", nullptr);
   onoff("audio_diag", "AUDIO LOG", MENU_PAGE_DEVELOPER, MENU_RESTART, "false", nullptr);

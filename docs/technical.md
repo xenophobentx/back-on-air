@@ -837,6 +837,38 @@ shader constant uploads with the camera's matrices and logs the tally per regist
 the offset into the camera instead (the first way) until that second; `SS_TAA_HISTORY8=1` keeps the history in the final
 target's format, `SS_TAA_MRT=0` the depth copy as its own pass.
 
+### Screen-space scene effects (`src/scenefx.cpp`)
+
+The plumbing for effects that need the 3D picture with its depth, G-buffer and camera, before anti-aliasing and the HUD.
+An effect registers itself (`src/scenefx.h`); `postfx.cpp`'s `Apply` runs the active ones first. Inputs:
+
+- **G-buffer.** Target 0 = sqrt(albedo), alpha = specular intensity / 2; target 1 = normal * 0.5 + 0.5, alpha = motion
+  byte; target 2 = pre-lit colour, alpha = specular power / 64 (layout as described by frankyfife/glimpse_fix; no code
+  taken). The `SetRenderTarget` wrap copies the ones asked for with `StretchRect` when target 1 is taken off, the end of
+  the pass `hdr.cpp`'s stencil tag also relies on. Not seen: the effects fall back to normals from the depth.
+- **Depth** of that same pass (INTZ), also when the game supersamples (it may be larger than the picture).
+- **Place in the frame.** With HDR10 running, `hdr.cpp`'s split. Else right after the colour grade's draw (found by its
+  sampler `color_cube_color_cube_texture`), so the car's 3D HUD cards are not in the picture yet.
+- **Past frames** (`src/scenefx_core.h`, `SceneHistory`). An effect may blend its result with the last frames', looked up
+  where the surface was on the screen then (camera motion only; cars that move are held in check by clamping the past to
+  the neighbours' range and optional packed-depth rejection). Dropped at a camera cut, after a pause of the effects and at a Reset.
+- Split screen and menus without a single perspective camera are left alone.
+
+### Bounce light (`ssgi`, `ssgi_strength`, `ssgi_saturation`, `src/ssgi_core.h`, `src/ssgi.cpp`)
+
+`ssgi = off | low | medium | high` (default `off`; `SS_SSGI`; overlay GRAPHICS > GLOBAL ILLUMINATION (SSGI), live). One diffuse bounce,
+horizon based: the picture shrunk to a quarter in linear light (with an eighth-res mip for far taps); at a quarter (low)
+or half (medium, high) of the size 2 / 3 / 4 slices through the view vector with 4 / 5 / 7 samples on each side, up to
+5 / 8 / 12 m away, where each sample that raises the horizon adds its colour times the part of the cosine-weighted
+hemisphere it closes (with a static 4 x 4 Bayer pattern so moving objects do not boil); two rounds on low (three on
+medium and high) of depth-aware blur; temporal accumulation (`SceneHistory` with packed linear depth); a composite in
+linear light that adds light * albedo (G-buffer; the pixel's own hue when not seen). It only adds light, less where the
+picture is nearly white. 100 % scales the computed bounce by `kGain = 2.4`, a choice of look: the plain amount is scarcely
+seen on dark tarmac. `ssgi_saturation` (50-200 %, default 100) adjusts bounce chroma while preserving luminance. To compare in the game (DEVELOPER page, live): `ssgi_gather = auto | half | checker | quarter` (`SS_SSGI_GATHER`,
+default `auto`: quarter on low, packed half-width checkerboard + 4-tap depth-aware unpack on medium and high) and
+`ssgi_view = off | light` (`SS_SSGI_VIEW`: the bounced light alone). `Gather` also scales ray step count down on
+distant geometry (`> 25 m` or small screen reach) while keeping full steps on the car and nearby road.
+
 ### Shader compiles off the render thread (`shader_cache`, `src/shadercache.cpp`)
 
 The patch's HLSL (anti-aliasing, sharpening, HDR) is compiled on a worker thread of its own, below normal priority, one

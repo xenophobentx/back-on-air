@@ -60,6 +60,7 @@
 #include "menu.h"
 #include "ss_shared.h"
 #include "shadercache.h"
+#include "scenefx.h"
 #include "../third_party/smaa/AreaTex.h"
 #include "../third_party/smaa/SearchTex.h"
 
@@ -1619,7 +1620,8 @@ bool Apply(IDirect3DDevice9* d, IDirect3DSurface9* f) {
   TaaJitterEnd();
   ProbeEnd();
   ss_quality_scene_end(d);  // the scene is drawn: TAA's texture LOD bias out (the UI keeps the game's)
-  const bool ok = ApplyPasses(d, f);
+  const bool fx = ss_scenefx_run(d, f);  // the screen-space effects, before the anti-aliasing
+  const bool ok = ApplyPasses(d, f) || fx;
   if (ok) g_cpu_passes.Add(CpuNow() - t0);
   return ok;
 }
@@ -1887,6 +1889,7 @@ HRESULT __attribute__((stdcall, force_align_arg_pointer)) EndSceneHook(IDirect3D
 HRESULT __attribute__((stdcall, force_align_arg_pointer)) ResetHook(IDirect3DDevice9* d, D3DPRESENT_PARAMETERS* pp) {
   if (d == g_r.dev) ReleaseDefaultPool();  // default-pool objects and state blocks must be gone before a Reset
   ForgetDepth();
+  ss_scenefx_before_reset();
   if (g_hdr) ss_hdr_before_reset(d);
   return g_reset(d, pp);
 }
@@ -1961,6 +1964,7 @@ bool HookDevice() {
       ss_log("[postfx] cannot write SetVertexShaderConstantF's slot (error %lu); TAA resolves without jitter", GetLastError());
     }
   }
+  if (Readable(reinterpret_cast<uintptr_t>(vt), 119 * 4)) ss_scenefx_hook_device(vt);
   if (g_hooked_vt) ss_log("[postfx] the device's vtable changed (%p -> %p): hooked again", g_hooked_vt, vt);
   g_hooked_vt = vt;
   char name[MAX_PATH] = "?";
@@ -2057,6 +2061,24 @@ bool ss_camera_depth(float* a, float* b) {
   return true;
 }
 
+// scenefx.cpp: the single view's perspective camera (false: menus without one, split screen, not the known build),
+// TAA's frame counter and whether this frame was drawn jittered.
+bool ss_scene_camera(float view[16], float proj[16], unsigned* seq, bool* taa) {
+  const char* why = nullptr;
+  const uintptr_t cam = TaaCamera(&why);
+  if (!cam) return false;
+  memcpy(view, reinterpret_cast<const void*>(cam + kCamView), 16 * sizeof(float));
+  memcpy(proj, reinterpret_cast<const void*>(cam + kCamProj), 16 * sizeof(float));
+  for (int i = 0; i < 16; ++i)
+    if (!std::isfinite(view[i]) || !std::isfinite(proj[i])) return false;
+  *seq = g_taa.seq;
+  *taa = IsTaa(g_aa) && g_jit.patched != 0;
+  return proj[11] == 1.0f && proj[15] == 0.0f && proj[0] > 1e-4f && proj[5] > 1e-4f && proj[14] < 0.0f;
+}
+// scenefx.cpp: the game's depth texture of the picture's size (referenced), when the G-buffer pass was not seen.
+void* ss_scene_depth(unsigned w, unsigned h) { return DepthFor(nullptr, w, h); }
+bool ss_postfx_hooked() { return *static_cast<uint32_t* volatile*>(&g_hooked_vt) != nullptr; }
+
 void ss_postfx_start() {
   if (!ss_conf_present()) return;
   const std::string aa = Setting("SS_AA", "aa");
@@ -2072,7 +2094,7 @@ void ss_postfx_start() {
   const std::string gpu = Setting("SS_HDR_GPU", "hdr_gpu");
   g_gpu = gpu == "1" || gpu == "true" || gpu == "on" || gpu == "yes";
   g_hdr = ss_hdr_wanted();
-  if (g_aa == AA_OFF && g_sharpen <= 0.0f && !g_hdr) return;  // off: nothing is hooked
+  if (g_aa == AA_OFF && g_sharpen <= 0.0f && !g_hdr && !ss_scenefx_wanted()) return;  // off: nothing is hooked
   if (GetModuleHandleA(nullptr) != reinterpret_cast<HMODULE>(0x400000)) {
     ss_log("[postfx] unexpected image base; anti-aliasing and sharpening stay off");
     return;
@@ -2098,7 +2120,7 @@ void ss_postfx_split(void* device, void* final_surface) {
     if (!g_n.said_under_ui) ss_log("[postfx] first frame filtered under the UI (at the first draw onto the final target after the colour grade)");
     g_n.said_under_ui = true;
   }
-  ss_hdr_scene(d, f);
+  if (g_hdr) ss_hdr_scene(d, f);  // (scenefx.cpp also splits here, with HDR's hooks not in)
 }
 
 // patch.cpp's frame step, right after the game's update (and aspect.cpp's camera fix), before the render: TAA's jitter.

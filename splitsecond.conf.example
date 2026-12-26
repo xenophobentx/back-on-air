@@ -450,6 +450,18 @@ taa_lod_bias = -0.5
 smaa_predication = true
 # Sharpening of the 3D picture (contrast adaptive): 0 (off), 0.25, 0.5, 0.75 or 1. After the anti-aliasing. (SS_SHARPEN)
 sharpen = 0
+# Screen-space global illumination: lit walls, signs and fires colour what is near them. off, low, medium or high.
+# Only light from what is in the picture. Changes at once from the menu while the post-processing hooks are in. (SS_SSGI)
+ssgi = off
+# How much light it adds, in percent (0-300). (SS_SSGI_STRENGTH)
+ssgi_strength = 100
+# Colour saturation of the bounced light, in percent (50-200), without changing brightness. (SS_SSGI_SATURATION)
+ssgi_saturation = 100
+# For developers (live in the menu with menu_developer = true). ssgi_gather: the size the light is gathered at: auto
+# (quarter on low, half checkerboard on medium and high), half, checker or quarter. ssgi_view: off, or light = the
+# bounced light alone. (SS_SSGI_GATHER, SS_SSGI_VIEW)
+ssgi_gather = auto
+ssgi_view = off
 # The patch's shaders (anti-aliasing, sharpening, HDR) are compiled on a worker thread: a mode picked in the menu
 # takes over once they are ready, the old one stays on screen meanwhile. true: the compiled shaders are also kept in
 # shader-cache\ beside the DLL, so the next start and switch need no compile (delete the folder at any time).

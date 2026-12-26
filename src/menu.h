@@ -109,6 +109,8 @@ bool ss_pad_apply(const char* key, const char* value);
 bool ss_glyphs_apply(const char* key, const char* value);
 // postfx.cpp: aa, sharpen (while the passes' hooks are in: either key on at start)
 bool ss_postfx_apply(const char* key, const char* value);
+// ssgi.cpp: ssgi, ssgi_strength, ssgi_saturation, ssgi_gather, ssgi_view (while postfx.cpp's frame hooks are in)
+bool ss_ssgi_apply(const char* key, const char* value);
 // quality.cpp: anisotropy (while SetSamplerState is hooked: not game at start)
 bool ss_quality_apply(const char* key, const char* value);
 // audio.cpp: console_mix (while the getEvent wrappers are in: the key true or the overlay wanted at start)

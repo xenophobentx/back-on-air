@@ -207,6 +207,9 @@ then, set `hdr = false` for a normal picture.
 | `smaa_predication` | `true` | SMAA also uses depth: cleaner edges, less blur on text and textures. |
 | `taa_lod_bias` | `-0.5` | With TAA: slightly sharper textures (-2 to 0). |
 | `sharpen` | `0` | Sharpening: 0, 0.25, 0.5, 0.75, 1. |
+| `ssgi` | `off` | Screen-space global illumination: `off`, `low`, `medium`, `high`. Lit walls, signs and fires colour what is near them. |
+| `ssgi_strength` | `100` | How much light it adds, 0-300 percent. |
+| `ssgi_saturation` | `100` | Colour saturation of the bounced light, 50-200 percent (brightness unchanged). |
 | `anisotropy` | `game` | Texture filtering: `game` (PC original), `off`, 2-16. |
 | `draw_distance` | `console` | Scenery detail distance: `console`, `1.5`, `2`. Above `console` smoke and sparks also thin out later. |
 | `visibility_lists` | `game` | `off` (BY DISTANCE): things hidden behind buildings are drawn too, so less pops in when you turn a corner. Costs frame time and streaming memory; keep `game` on the Steam Deck. Restart. |
