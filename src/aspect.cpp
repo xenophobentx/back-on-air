@@ -467,6 +467,8 @@ struct MovieEntry {
   bool named;      // its file name was read (an empty name is read again: the definition may still be loading)
   bool logged;     // its file name is in the log
   bool split_hud;  // Hud.gfx / TimerOverlay.gfx: in split screen drawn once per player half (DisplayHook)
+  bool hud;        // race HUD movie hidden by the F5 toggle (DisplayHook)
+  bool hud_card;   // DialsPower.gfx / DialsInfo.gfx: offscreen HUD card texture cleared when hidden
   char name[80];   // the end of its file name (for the log)
 };
 constexpr int kMovies = 128;
@@ -588,6 +590,19 @@ bool Box(const GViewport& in, GViewport& out) {
   return true;
 }
 
+void FillMovieName(MovieEntry* e, const std::string& url, uintptr_t def) {
+  e->full = FullWidth(url);
+  e->bars = Pillarbox(url);
+  e->split_hud = aspectcore::SplitHudName(url.c_str());
+  e->hud = aspectcore::HideHudName(url.c_str());
+  e->hud_card = aspectcore::HudCardName(url.c_str());
+  e->def = def;
+  e->named = !url.empty();
+  const size_t n = url.size(), keep = sizeof e->name - 1, from = n > keep ? n - keep : 0;
+  memcpy(e->name, url.c_str() + from, n - from);
+  e->name[n - from] = 0;
+}
+
 void ENTRY_THIS SetViewportHook(void* movie, const GViewport* vp) {
   const SetViewportFn orig = reinterpret_cast<SetViewportFn>(kOrigSetViewport);
   if (!vp || !g_ui_on) return orig(movie, vp);
@@ -607,14 +622,7 @@ void ENTRY_THIS SetViewportHook(void* movie, const GViewport* vp) {
   const uintptr_t def = Readable(reinterpret_cast<uintptr_t>(movie) + kMovieDef, 4) ? Rd(reinterpret_cast<uintptr_t>(movie) + kMovieDef) : 0;
   if (!def || def != e->def || !e->named) {
     url = MovieUrl(movie);
-    e->full = FullWidth(url);
-    e->bars = Pillarbox(url);
-    e->split_hud = aspectcore::SplitHudName(url.c_str());
-    e->def = def;
-    e->named = !url.empty();
-    const size_t n = url.size(), keep = sizeof e->name - 1, from = n > keep ? n - keep : 0;
-    memcpy(e->name, url.c_str() + from, n - from);
-    e->name[n - from] = 0;
+    FillMovieName(e, url, def);
   }
   const bool full = e->full;
   e->in = *vp;
@@ -687,8 +695,65 @@ bool DisplayHalves(void* movie, const GViewport& in, const GViewport& out) {
   return true;
 }
 
+volatile long g_hud_hidden = 0;
+
+// 0: not a hidden HUD movie, 1: 2D HUD overlay, 2: offscreen HUD card texture (DialsPower / DialsInfo).
+int HudMovieKind(void* movie) {
+  EnterCriticalSection(&g_cs);
+  MovieEntry* e = FindMovie(movie);
+  if (!e) e = AddMovie(movie);
+  e->used = ++g_tick;
+  const uintptr_t def = Readable(reinterpret_cast<uintptr_t>(movie) + kMovieDef, 4) ? Rd(reinterpret_cast<uintptr_t>(movie) + kMovieDef) : 0;
+  if (!def || def != e->def || !e->named) {
+    const std::string url = MovieUrl(movie);
+    FillMovieName(e, url, def);
+  }
+  const int kind = e->hud_card ? 2 : (e->hud ? 1 : 0);
+  LeaveCriticalSection(&g_cs);
+  return kind;
+}
+
+// Clears the current render target to transparent black when it is a smaller offscreen texture (never the back
+// buffer or the full-screen scene target), so hidden 3D car HUD panels (DialsPower / DialsInfo) stay transparent
+// instead of showing a frozen frame.
+void ClearOffscreenTarget() {
+  int bw = 0, bh = 0;
+  if (!BackBuffer(bw, bh)) return;
+  const uintptr_t r = Rd(kRenderer);
+  if (!r || !Readable(r + kRendererDevice, 4)) return;
+  IDirect3DDevice9* dev = reinterpret_cast<IDirect3DDevice9*>(Rd(r + kRendererDevice));
+  if (!dev) return;
+  IDirect3DSurface9* rt = nullptr;
+  if (FAILED(dev->GetRenderTarget(0, &rt)) || !rt) return;
+  D3DSURFACE_DESC desc;
+  if (SUCCEEDED(rt->GetDesc(&desc)) && (desc.Width != static_cast<DWORD>(bw) || desc.Height != static_cast<DWORD>(bh))) {
+    IDirect3DSurface9* bb = nullptr;
+    const bool same = SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb && rt == bb;
+    if (bb) bb->Release();
+    if (!same) {
+      D3DVIEWPORT9 old, full = {0, 0, desc.Width, desc.Height, 0.0f, 1.0f};
+      DWORD scissor = FALSE;
+      if (SUCCEEDED(dev->GetViewport(&old))) {
+        dev->GetRenderState(D3DRS_SCISSORTESTENABLE, &scissor);
+        dev->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+        dev->SetViewport(&full);
+        dev->Clear(0, nullptr, D3DCLEAR_TARGET, 0x00000000, 1.0f, 0);
+        dev->SetViewport(&old);
+        dev->SetRenderState(D3DRS_SCISSORTESTENABLE, scissor);
+      }
+    }
+  }
+  rt->Release();
+}
+
 // Gives the box to a movie whose viewport was set before the wrapper was there (or by anything that went around it).
 void ENTRY_THIS DisplayHook(void* movie) {
+  if (g_hud_hidden && movie) {
+    if (const int kind = HudMovieKind(movie)) {
+      if (kind == 2) ClearOffscreenTarget();
+      return;
+    }
+  }
   if (g_ui_on && movie) {
     GViewport stored;
     memcpy(&stored, reinterpret_cast<const char*>(movie) + kMovieViewport, sizeof stored);
@@ -727,24 +792,41 @@ bool g_ui_hooked = false, g_ui_failed = false;
 // Waits for the vtable to be the known one (its neighbouring slots GetViewport 0x9823F0 and SetViewScaleMode
 // 0x982410), then swaps the two words.
 void InstallUiHooks() {
-  if (g_ui_hooked || g_ui_failed) return;
-  if (!Readable(kMovieVt, 0x80) || Rd(kMovieVt + 0x54) != 0x9823F0 || Rd(kMovieVt + 0x58) != 0x982410) return;
+  EnterCriticalSection(&g_cs);
+  if (g_ui_hooked || g_ui_failed) {
+    LeaveCriticalSection(&g_cs);
+    return;
+  }
+  if (GetModuleHandleA(nullptr) != reinterpret_cast<HMODULE>(0x400000)) {
+    g_ui_failed = true;
+    LeaveCriticalSection(&g_cs);
+    ss_log("[aspect] unexpected image base; movie vtable not wrapped");
+    return;
+  }
+  if (!Readable(kMovieVt, 0x80) || Rd(kMovieVt + 0x54) != 0x9823F0 || Rd(kMovieVt + 0x58) != 0x982410) {
+    LeaveCriticalSection(&g_cs);
+    return;
+  }
   const uint32_t sv = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&SetViewportHook));
   const uint32_t dp = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&DisplayHook));
   const uint32_t cur_sv = Rd(kSlotSetViewport), cur_dp = Rd(kSlotDisplay);
   if ((cur_sv != kOrigSetViewport && cur_sv != sv) || (cur_dp != kOrigDisplay && cur_dp != dp)) {
+    g_ui_failed = true;
+    LeaveCriticalSection(&g_cs);
     ss_log("[aspect] the movie vtable's SetViewport / Display slots hold %08x / %08x, not the known build's; interface left stretched", cur_sv,
            cur_dp);
-    g_ui_failed = true;
     return;
   }
   if (!SwapWord(kSlotSetViewport, sv) || !SwapWord(kSlotDisplay, dp)) {
-    ss_log("[aspect] cannot write the movie vtable (error %lu); interface left stretched", GetLastError());
+    const DWORD err = GetLastError();
     SwapWord(kSlotSetViewport, kOrigSetViewport);
     g_ui_failed = true;
+    LeaveCriticalSection(&g_cs);
+    ss_log("[aspect] cannot write the movie vtable (error %lu); interface left stretched", err);
     return;
   }
   g_ui_hooked = true;
+  LeaveCriticalSection(&g_cs);
   ss_log("[aspect] movie SetViewport (%p) and Display (%p) wrapped: the interface in a %.3f box", reinterpret_cast<void*>(kSlotSetViewport),
          reinterpret_cast<void*>(kSlotDisplay), g_hud);
 }
@@ -779,11 +861,13 @@ Tweak g_tweaks[] = {
 
 // a: the screen's shape, or 0 for "not wider" (aspect = 16:9).
 void EngineValues(double a) {
+  EnterCriticalSection(&g_cs);
   const bool wide = a > 0 && aspectcore::Wider(a);
+  const bool hide = g_hud_hidden != 0;
   const float k = aspectcore::TagScale(wide ? a : 0);
   for (Tweak& t : g_tweaks) {
     if (t.state < 0) {
-      if (!wide) continue;  // nothing is checked or touched until a wider screen asks
+      if (!wide && !(hide && t.tag)) continue;  // nothing is checked or touched until needed
       const size_t n = strlen(t.name) + 1;
       t.state = Readable(t.name_va, n) && memcmp(reinterpret_cast<const void*>(t.name_va), t.name, n) == 0 && Readable(t.va, 4) &&
                         Rd(t.va) == t.stock
@@ -793,7 +877,9 @@ void EngineValues(double a) {
     }
     if (t.state != 1) continue;
     uint32_t want = t.stock;
-    if (wide) {
+    if (hide && t.tag) {
+      want = 0;  // 0.0f: hide 3D player tags over cars
+    } else if (wide) {
       float f = 0;
       if (t.tag) {
         memcpy(&f, &t.stock, 4);
@@ -812,8 +898,15 @@ void EngineValues(double a) {
     t.written = want;
     float f;
     memcpy(&f, &want, 4);
-    ss_log("[aspect] %s = %.4f%s", t.name, f, wide ? "" : " (stock)");
+    ss_log("[aspect] %s = %.4f%s", t.name, f, (hide && t.tag) ? " (HUD hidden)" : wide ? "" : " (stock)");
   }
+  LeaveCriticalSection(&g_cs);
+}
+
+double CurrentRatio() {
+  if (g_off) return 0;
+  int bw = 0, bh = 0;
+  return BackBuffer(bw, bh) ? ScreenRatio(bw, bh) : 0;
 }
 
 // ================================================================================================ worker
@@ -851,6 +944,22 @@ DWORD WINAPI AspectWorker(LPVOID) {
 
 // patch.cpp: the frame step calls this right after the game's update (before the render).
 void ss_aspect_after_update() { FixCameras(); }
+
+void ss_aspect_hud_toggle() {
+  if (!g_hud_hidden) {
+    InstallUiHooks();
+    if (!g_ui_hooked) return;
+    InterlockedExchange(&g_hud_hidden, 1);
+    EngineValues(CurrentRatio());
+    ss_log("[aspect] HUD hidden (F5)");
+  } else {
+    InterlockedExchange(&g_hud_hidden, 0);
+    EngineValues(CurrentRatio());
+    ss_log("[aspect] HUD shown (F5)");
+  }
+}
+
+bool ss_aspect_hud_hidden() { return g_hud_hidden != 0; }
 
 void ss_aspect_start() {
   InitializeCriticalSection(&g_cs);

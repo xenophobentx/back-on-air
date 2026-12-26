@@ -961,6 +961,15 @@ The four tweakables are .data words, checked once (registration string in .rdata
 when the screen stops being wider. On 16:9 and 16:10 nothing of this reads or writes anything (the Display path needs a
 wider screen; the tweakables are not even checked).
 
+Race HUD toggle (`F5`, `ss_aspect_hud_toggle` / `ss_aspect_hud_hidden`; `src/aspect.cpp`, `src/ppicon.cpp`, `src/menu.cpp`):
+pressing F5 (polled in `ss_menu_present` while the game is in front and not on the HDR calibration screen; shown in the
+F1 footer as `F5  HIDE HUD` / `F5  SHOW HUD`) installs the movie vtable hooks lazily if they are not in yet and hides
+the race HUD while leaving pause and race menus visible: `Hud.gfx` and `TimerOverlay.gfx` skip `Display`; the offscreen
+car HUD cards (`DialsPower.gfx`, `DialsInfo.gfx`) skip `Display` and clear their smaller offscreen render target to
+transparent black (saving and restoring the viewport and scissor, never touching the back buffer or a full-screen
+target); `ppicon.cpp` zeroes the Power Play icon scales (`hud + 0x214` / `+0x218`) and the marker scale constant
+(`0xBB8494`); and `EngineValues` zeroes the `UI/HUD/PlayerNames3D` tweakables. Pressing F5 again restores all of them.
+
 Not done: full-screen Bink cinematics. The engine draws a full-screen movie as one quad fitted to the width, so above
 16:9 the top and bottom of the film are cut (no distortion). The boot films are skipped by default (`skip_intro`), and
 the videos in menus play inside boxed movies. The last pixel column (Glimpse-Fix reports it wrong above 16:9 in the

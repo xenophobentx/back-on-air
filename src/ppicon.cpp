@@ -47,6 +47,8 @@ constexpr double kConsoleW = 1280.0;
 bool g_on = false;
 bool g_failed = false;     // the build is not the known one: nothing done
 int g_const_s = 0;         // the back buffer width 0xBB8494 was last set for
+bool g_hidden_const = false;
+bool g_hidden_hud = false;
 uint32_t g_const_bits = kMarkerConstOrig;
 uintptr_t g_hud_done = 0;  // the instance we scaled and what we wrote (to see a new instance at the same address)
 uint32_t g_min_bits = 0, g_max_bits = 0;
@@ -103,7 +105,8 @@ void ss_ppicon_present() {
   if (!g_on || g_failed) return;
   const int s = BackBufferWidth();
   if (!s) return;
-  if (s != g_const_s) {
+  const bool hidden = ss_aspect_hud_hidden();
+  if (s != g_const_s || hidden != g_hidden_const) {
     static bool checked = false;
     if (!checked) {
       checked = true;
@@ -113,7 +116,7 @@ void ss_ppicon_present() {
         return;
       }
     }
-    const uint32_t want = U(static_cast<float>(2.25 / s));
+    const uint32_t want = hidden ? 0u : U(static_cast<float>(2.25 / s));
     if (Rd(kMarkerConst) != g_const_bits || !ss_write_word(reinterpret_cast<void*>(kMarkerConst), want)) {
       g_failed = true;
       ss_log("[ppicon] cannot write the marker constant at %p (holds 0x%08X); the Power Play icons keep the game's size",
@@ -122,30 +125,38 @@ void ss_ppicon_present() {
     }
     g_const_bits = want;
     g_const_s = s;
+    g_hidden_const = hidden;
   }
 
   // The HUD is looked at every 32nd present (a quarter of a second at 120 fps; a race's HUD is made during the load,
-  // long before an icon can show).
+  // long before an icon can show), or immediately when the F5 HUD toggle changes.
   static unsigned n = 0;
-  if (++n & 31) return;
+  if (hidden == g_hidden_hud && (++n & 31)) return;
   const uintptr_t owner = Rd(kHudOwner);
-  if (!owner) return;
+  if (!owner) {
+    g_hidden_hud = hidden;
+    return;
+  }
   const uintptr_t hud = owner + kHudInOwner;
   if (!Readable(hud, kHudMax + 4) || !Readable(hud + kHudW, 4) || Rd(hud) != kHudVt) return;
   const uint32_t min_bits = Rd(hud + kHudMin), max_bits = Rd(hud + kHudMax);
-  if (hud == g_hud_done && min_bits == g_min_bits && max_bits == g_max_bits) return;  // already ours
-  const int w = static_cast<int>(Rd(hud + kHudW));
-  if (w <= 0 || w >= 32768) return;
-  // Still the game's own values: the tweak times W / 1280 (the constructor's last step is done).
-  const double k = w / kConsoleW;
-  if (!Near(F(min_bits), 0.525 * k) || !Near(F(max_bits), 1.5 * k)) return;
-  const float new_min = static_cast<float>(F(min_bits) * kConsoleW / s), new_max = static_cast<float>(F(max_bits) * kConsoleW / s);
-  *reinterpret_cast<volatile uint32_t*>(hud + kHudMin) = U(new_min);
-  *reinterpret_cast<volatile uint32_t*>(hud + kHudMax) = U(new_max);
-  g_hud_done = hud;
-  g_min_bits = U(new_min);
-  g_max_bits = U(new_max);
-  ss_log("[ppicon] HUD %p: frame buffer width %d, back buffer width %d: icon scale min %.4f -> %.4f, max %.4f -> %.4f; "
-         "marker scale constant %.6g -> %.6g (2.25/%d)",
-         reinterpret_cast<void*>(hud), w, s, F(min_bits), new_min, F(max_bits), new_max, F(kMarkerConstOrig), F(g_const_bits), s);
+  if (hud != g_hud_done || (min_bits != g_min_bits && min_bits != 0) || (max_bits != g_max_bits && max_bits != 0)) {
+    const int w = static_cast<int>(Rd(hud + kHudW));
+    if (w <= 0 || w >= 32768) return;
+    // Still the game's own values: the tweak times W / 1280 (the constructor's last step is done).
+    const double k = w / kConsoleW;
+    if (!Near(F(min_bits), 0.525 * k) || !Near(F(max_bits), 1.5 * k)) return;
+    const float new_min = static_cast<float>(F(min_bits) * kConsoleW / s), new_max = static_cast<float>(F(max_bits) * kConsoleW / s);
+    g_hud_done = hud;
+    g_min_bits = U(new_min);
+    g_max_bits = U(new_max);
+    ss_log("[ppicon] HUD %p: frame buffer width %d, back buffer width %d: icon scale min %.4f -> %.4f, max %.4f -> %.4f; "
+           "marker scale constant %.6g -> %.6g (2.25/%d)",
+           reinterpret_cast<void*>(hud), w, s, F(min_bits), new_min, F(max_bits), new_max, F(kMarkerConstOrig), F(g_const_bits), s);
+  }
+  const uint32_t want_min = hidden ? 0u : g_min_bits;
+  const uint32_t want_max = hidden ? 0u : g_max_bits;
+  if (min_bits != want_min) *reinterpret_cast<volatile uint32_t*>(hud + kHudMin) = want_min;
+  if (max_bits != want_max) *reinterpret_cast<volatile uint32_t*>(hud + kHudMax) = want_max;
+  g_hidden_hud = hidden;
 }

@@ -48,6 +48,8 @@ void ss_testshot_ask();                   // test aid: a back-buffer capture at 
 void ss_testshot(void* device);           // test aid: SS_SHOT_AT back-buffer captures (testshot.cpp)
 void ss_quality_start();                  // quality.cpp: anisotropy and detail rows, its own thread
 void ss_aspect_start();                   // aspect.cpp: picture shape and fov, starts its own thread
+void ss_aspect_hud_toggle();              // aspect.cpp: hide or show the race HUD movies (F5)
+bool ss_aspect_hud_hidden();              // aspect.cpp: true while the race HUD is hidden
 void ss_options_entry_start();            // options_entry.cpp: the PC SETTINGS prompt on the game's Options screen (its own thread)
 void ss_lodfade_start();                  // lodfade.cpp: LOD smoothing (its own thread when wanted)
 void ss_shadowsmooth_start();             // shadowsmooth.cpp: shadow smoothing (its own thread when wanted)
