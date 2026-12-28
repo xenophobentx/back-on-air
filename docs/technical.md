@@ -789,10 +789,10 @@ last real mode's refresh rate). The game keeps the resolution of `config_ss.cfg`
 the game's RESOLUTION option offers the size and a window of that client size shows a 21:9 or 32:9 picture on a 16:9
 monitor (how the ultrawide tests were run).
 
-### Anti-aliasing and sharpening (`aa`, `sharpen`, `src/postfx.cpp`)
+### Anti-aliasing, visual filters and sharpening (`aa`, `visual_filter`, `visual_filter_strength`, `sharpen`, `src/postfx.cpp`)
 
-The PC release has no anti-aliasing at any quality level. `aa = off | fxaa | smaa | taa | taa_high` (default smaa since 2026-11-13, a missing key included) and `sharpen = 0..1` (default 0)
-are the port's own keys and values (`SS_AA`, `SS_SHARPEN`). The passes run on the finished 3D picture before the HUD and menus
+The PC release has no anti-aliasing at any quality level. `aa = off | fxaa | smaa | taa | taa_high` (default smaa since 2026-11-13, a missing key included), `visual_filter = off | comic | halftone | sketch | oil_paint | noir_red | old_film | crt | vhs | retro | gameboy | matrix | tron | synthwave | thermal | night_vision | fisheye | chromatic | psychedelic` (default `off`), `visual_filter_strength = 0.25..1` (default `0.5`) and `sharpen = 0..1` (default 0)
+are the port's own keys and values (`SS_AA`, `SS_VISUAL_FILTER`, `SS_VISUAL_FILTER_STRENGTH`, `SS_SHARPEN`). The passes run on the finished 3D picture before the HUD and menus
 are drawn on it: the game's Scaleform renderer (`AppGfx::cRenderer`, vtable 0xBC93DC) begins every movie with `BeginDisplay`
 (slot 5, 0xBC93F0, holds 0x535080); that slot is pointed at a wrapper which, at the first display of a frame whose render target
 is the frame's final target (`[[[0xD64708]+4]+0x64]+0x5C`, the surface the present function 0x50E400 copies to the back buffer),
@@ -800,7 +800,29 @@ copies the target and runs FXAA (or SMAA 1x: edges, weights, blending) and then 
 Scaleform display at all is filtered whole at the device's `EndScene` (no UI on it). The device's `EndScene` and `Reset` (slots
 42 and 16 of d3d9.dll's vtable) are hooked for that and to free the passes' targets before a reset. All device state is put back
 (a state block, plus the render and depth targets). The shaders are HLSL compiled at run time with the game's own
-`d3dx9_42.dll`. With both keys off nothing is hooked. Notices: `THIRD_PARTY_NOTICES.md`. Log: `[postfx]`.
+`d3dx9_42.dll`. With all three keys off (and HDR off) nothing is hooked. Notices: `THIRD_PARTY_NOTICES.md`. Log: `[postfx]`.
+
+`visual_filter` runs after anti-aliasing and before sharpening (under the 3D car HUD and UI) for `comic`, `halftone`, `sketch`, `oil_paint`, `crt`, `vhs` and `fisheye`, at `EndScene` (over the game HUD, still under the F1 settings overlay) for `noir_red`, `old_film`, `retro`, `gameboy`, `tron`, `synthwave`, `thermal`, `night_vision`, `chromatic` and `psychedelic`, and in two stages for `matrix` (code-rain glyphs under the HUD + crisp emerald phosphor HUD tint at `EndScene`):
+* `comic`: depth (`INTZ`) + luma Sobel ink outlines with soft luminance cel-shading and vivid colour boost.
+* `halftone`: Spider-Verse / pop-art 30-degree rotated colour dot screen on vivid comic colour.
+* `sketch`: warm paper texture, depth (`INTZ`) + luma Sobel ink outlines, and 3-layer procedural diagonal cross-hatching in shadows.
+* `oil_paint`: 4-pass Anisotropic Kuwahara (after Kyprianidis et al., 2009) — half-res RGB Sobel structure tensor in `A16B16G16R16F`, separable 5-tap bilinear Gaussian blur (exact 7-tap equivalent) + eigendecomposition, and full-res 8-sector polynomial Kuwahara (`R = 4`, tight 49-point disk, scale-invariant variance weighting, resolution-scaled stroke step) with subtle impasto relief, specular/fire pop, delicate directional canvas grain, and a restrained box-art colour grade.
+* `noir_red`: high-contrast monochrome preserving saturated reds and fiery oranges (brake lights, flames, explosions), with subtle vignette and grain.
+* `old_film`: 1920s sepia with projector flicker, gate weave, hairline vertical scratches, dust specks and oval vignette.
+* `crt`: gentle barrel curvature, edge RGB convergence, 420-line scanlines, aperture grille triad mask, subtle animated RF static, and phosphor brightness lift.
+* `vhs`: analog YIQ chroma bleed, horizontal tracking jitter, bottom head-switching distortion, and animated tape noise.
+* `retro`: resolution-scaled pixelation with analytical 4x4 ordered Bayer dithering and colour quantization.
+* `gameboy`: 4-colour DMG-01 olive palette with ordered Bayer 4x4 dithering and LCD pixel grid.
+* `matrix`: procedural 4x4 digital glyphs with animated falling emerald code rain on the 3D scene, plus a crisp emerald phosphor HUD tint at `EndScene`.
+* `tron`: dark cyber scene with glowing cyan 3D `INTZ` silhouettes and fiery orange highlights.
+* `synthwave`: outrun palette (indigo-violet shadows, cyan mids, hot magenta/amber highlights) with neon bloom on bright lights and explosions.
+* `thermal`: FLIR-style heat palette boosted by fire/lights and near-object `INTZ` depth, with animated sensor grain.
+* `night_vision`: green phosphor image intensifier lifting shadows, blooming bright lights, with animated tube grain and goggle vignette.
+* `fisheye`: spherical wide-angle GoPro-style lens distortion with zoom compensation.
+* `chromatic`: 7-tap radial spectral chromatic aberration with a sharp centre and smooth prismatic lens fringes toward the corners.
+* `psychedelic`: breathing scale pulse, Dutch-angle horizon roll, edge swirl, liquid UV waves, prismatic ghosting and depth-phased rainbow hue drift.
+
+Changing `visual_filter_strength` updates shader constants immediately without recompiling; the row is locked (`N/A`) in the menu while `visual_filter` is `off`. When `hdr = true`, the HDR highlight lift still runs from the un-stylized scene, so bright HDR highlights can show through stylized/monochrome or warped filters.
 
 `aa = taa` and `aa = taa_high` are temporal anti-aliasing. Jitter: every frame after a resolved one gets a
 sub-pixel offset (Halton 2,3, 8 positions), chosen right after the game's update. Most of the scene is drawn with a
@@ -868,7 +890,7 @@ Pages and rows (reviewed for players, SSPC-33):
 |---|---|
 | DISPLAY | FRAME RATE (30 / 60 / 120), SCREEN SYNC, WINDOW MODE, RENDERER (Windows, only with the `dxvk` folder), PAUSE IN BACKGROUND, ASPECT RATIO, HUD WIDTH, FIELD OF VIEW, SLOW MOTION |
 | HDR (only where the swap chain can do HDR10) | HDR, CALIBRATE HDR, PEAK BRIGHTNESS, GAME BRIGHTNESS (`hdr_paper_white`), HUD BRIGHTNESS, HIGHLIGHTS, LIGHT SOURCES, DEEPER DARKS |
-| GRAPHICS | ANTI-ALIASING, SHARPENING, TEXTURE FILTERING, DRAW DISTANCE, SHADOW DISTANCE, SHADOW BLENDING (`shadow_smoothing`), POP-IN FADE (`lod_smoothing`), OPPONENT CAR DETAIL, SMOOTH GRADIENTS (`deband`), PRE-COMPILE and PRE-COMPILE ALL TRACKS (`pipeline_warmup`; only under DXVK with the record files) |
+| GRAPHICS | ANTI-ALIASING, SHARPENING, TEXTURE FILTERING, DRAW DISTANCE, SHADOW DISTANCE, SHADOW BLENDING (`shadow_smoothing`), POP-IN FADE (`lod_smoothing`), OPPONENT CAR DETAIL, SMOOTH GRADIENTS (`deband`), VISUAL FILTER (`visual_filter`), FILTER STRENGTH (`visual_filter_strength`), PRE-COMPILE and PRE-COMPILE ALL TRACKS (`pipeline_warmup`; only under DXVK with the record files) |
 | AUDIO | MASTER, MUSIC, EFFECTS, ENGINES, VOICE, AMBIENCE VOLUME, TRACK REVERB, REVERB AMOUNT, SOUND MIX |
 | CONTROLLER | VIBRATION, VIBRATION STRENGTH, LEFT / RIGHT STICK DEAD ZONE, TRIGGER DEAD ZONE, BUTTON ICONS, CONTROLLERS CONNECTED LATER (`pad_hotplug`) |
 | GAME | SKIP INTRO MOVIES, SKIP PRESS START (`boot_to_menu`), SAVE BACKUPS, ONLINE SIGN-IN and ONLINE NAME (unless `online_server = off`), PC SETTINGS BUTTON IN OPTIONS (`options_prompt`) |
@@ -887,8 +909,8 @@ everything else kept; no A press); A/Enter only opens an action row (CALIBRATE H
 turn the page. Live keys (`slow_half_steps`, `takedown_realtime`, `frame_log`, `pad_rumble`, `pad_rumble_gain`, the
 dead zones, `button_prompts`, the volumes, `reverb_level`, `console_mix`, ...) act at once. A row that is read at start
 only carries a grey RESTART tag and says RESTART NEEDED once its saved value differs from the running one. Some keys
-act at once only when the part's hook was put in at start, since the menu never adds a hook: `aa` and `sharpen` when
-either was on at start or the HDR hooks are in (`hdr_ready`, the default), `anisotropy` when it was not `game`,
+act at once only when the part's hook was put in at start, since the menu never adds a hook: `aa`, `sharpen`, `visual_filter` and `visual_filter_strength` when
+any of them was on at start or the HDR hooks are in (`hdr_ready`, the default), `anisotropy` when it was not `game`,
 `pause_on_focus_loss` when it was `false`, `hdr` unless `hdr_ready = false` and `hdr = false` at start,
 `lod_smoothing` and `shadow_smoothing` when they were `on` or `high` at start (`shadow_softness` too, or when it was
 not `console` or `aa` was a TAA mode), and `deband` when it was `on`; otherwise

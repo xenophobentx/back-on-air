@@ -27,7 +27,7 @@ enum MenuActs {
   MENU_ACTION,   // no value: A / Enter calls `apply` (with an empty value); nothing is written to the file
 };
 
-constexpr int kMenuMaxChoices = 16;
+constexpr int kMenuMaxChoices = 24;
 
 struct MenuChoice {
   const char* value;  // the text in splitsecond.conf

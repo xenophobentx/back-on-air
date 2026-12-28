@@ -99,12 +99,37 @@ constexpr uintptr_t kCamPublish = 0x50C250;
 
 enum Aa { AA_OFF = 0, AA_FXAA = 1, AA_SMAA = 2, AA_TAA = 3, AA_TAA_HIGH = 4 };
 inline bool IsTaa(int aa) { return aa == AA_TAA || aa == AA_TAA_HIGH; }
+enum VisualFilter {
+  VF_OFF = 0,
+  VF_COMIC = 1,
+  VF_HALFTONE = 2,
+  VF_SKETCH = 3,
+  VF_OIL = 4,
+  VF_NOIR_RED = 5,
+  VF_OLD_FILM = 6,
+  VF_CRT = 7,
+  VF_VHS = 8,
+  VF_RETRO = 9,
+  VF_GAMEBOY = 10,
+  VF_MATRIX = 11,
+  VF_TRON = 12,
+  VF_SYNTHWAVE = 13,
+  VF_THERMAL = 14,
+  VF_NIGHT_VISION = 15,
+  VF_FISHEYE = 16,
+  VF_CHROMATIC = 17,
+  VF_PSYCHEDELIC = 18,
+};
 bool g_hdr = false;  // HDR's hooks are in (hdr or hdr_ready at start): the frame hooks also carry hdr.cpp's passes
 int g_aa = AA_OFF;  // what the passes run with (render thread)
 float g_sharpen = 0.0f;
+int g_vf = VF_OFF;
+float g_vf_str = 0.5f;
 // The settings menu's change (ss_postfx_apply), taken over by the render thread at the next filtered frame.
 volatile LONG g_want_aa = AA_OFF;
 volatile float g_want_sharpen = 0.0f;
+volatile LONG g_want_vf = VF_OFF;
+volatile float g_want_vf_str = 0.5f;
 volatile LONG g_want_changed = 0;
 // smaa_predication (default true; SS_SMAA_PREDICATION): SMAA's edge pass also reads the game's depth. Live from the
 // menu (only a choice of pixel shader and one more texture; nothing is made again).
@@ -113,6 +138,54 @@ bool g_gpu = false;  // hdr_gpu / SS_HDR_GPU: the passes here are timed too (tim
 
 int ParseAa(const std::string& aa) { return aa == "fxaa" ? AA_FXAA : aa == "smaa" ? AA_SMAA : aa == "taa" ? AA_TAA : aa == "taa_high" ? AA_TAA_HIGH : AA_OFF; }
 const char* AaName(int aa) { return aa == AA_FXAA ? "fxaa" : aa == AA_SMAA ? "smaa" : aa == AA_TAA ? "taa" : aa == AA_TAA_HIGH ? "taa_high" : "off"; }
+int ParseVisualFilter(const std::string& v) {
+  if (v == "comic") return VF_COMIC;
+  if (v == "halftone") return VF_HALFTONE;
+  if (v == "sketch") return VF_SKETCH;
+  if (v == "oil_paint") return VF_OIL;
+  if (v == "noir_red") return VF_NOIR_RED;
+  if (v == "old_film") return VF_OLD_FILM;
+  if (v == "crt") return VF_CRT;
+  if (v == "vhs") return VF_VHS;
+  if (v == "retro") return VF_RETRO;
+  if (v == "gameboy") return VF_GAMEBOY;
+  if (v == "matrix") return VF_MATRIX;
+  if (v == "tron") return VF_TRON;
+  if (v == "synthwave") return VF_SYNTHWAVE;
+  if (v == "thermal") return VF_THERMAL;
+  if (v == "night_vision") return VF_NIGHT_VISION;
+  if (v == "fisheye") return VF_FISHEYE;
+  if (v == "chromatic") return VF_CHROMATIC;
+  if (v == "psychedelic") return VF_PSYCHEDELIC;
+  return VF_OFF;
+}
+const char* VisualFilterName(int f) {
+  switch (f) {
+    case VF_COMIC: return "comic";
+    case VF_HALFTONE: return "halftone";
+    case VF_SKETCH: return "sketch";
+    case VF_OIL: return "oil_paint";
+    case VF_NOIR_RED: return "noir_red";
+    case VF_OLD_FILM: return "old_film";
+    case VF_CRT: return "crt";
+    case VF_VHS: return "vhs";
+    case VF_RETRO: return "retro";
+    case VF_GAMEBOY: return "gameboy";
+    case VF_MATRIX: return "matrix";
+    case VF_TRON: return "tron";
+    case VF_SYNTHWAVE: return "synthwave";
+    case VF_THERMAL: return "thermal";
+    case VF_NIGHT_VISION: return "night_vision";
+    case VF_FISHEYE: return "fisheye";
+    case VF_CHROMATIC: return "chromatic";
+    case VF_PSYCHEDELIC: return "psychedelic";
+    default: return "off";
+  }
+}
+float ParseVfStrength(const std::string& s) {
+  const float v = strtof(s.c_str(), nullptr);
+  return !(v > 0.0f) ? 0.5f : v < 0.25f ? 0.25f : v > 1.0f ? 1.0f : v;
+}
 float ParseSharpen(const std::string& sh) {
   const float v = strtof(sh.c_str(), nullptr);
   return !(v > 0.0f) ? 0.0f : v > 1.0f ? 1.0f : v;
@@ -487,6 +560,969 @@ float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
 }
 )";
 
+// Visual Filter: Comic / Cel-shading (light bilateral clean-up + continuous depth Laplacian & luma outlines + cel bands).
+// c0 = (texel_u * outline_scale, texel_v * outline_scale, strength, has_depth), c1 = (dither_step, 0, 0, 0).
+const char kComicPs[] = R"(
+sampler2D src : register(s0);
+sampler2D depth_tex : register(s1);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float LinZ(float2 uv) {
+  return -log2(max(1.0 - tex2Dlod(depth_tex, float4(uv, 0.0, 0.0)).r, 1e-7));
+}
+float Luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float2 d = p0.xy;
+  float s = p0.z;
+  float3 c  = tex2Dlod(src, float4(uv, 0.0, 0.0)).rgb;
+  float3 tl = tex2Dlod(src, float4(uv + float2(-d.x, -d.y), 0.0, 0.0)).rgb;
+  float3 t  = tex2Dlod(src, float4(uv + float2( 0.0, -d.y), 0.0, 0.0)).rgb;
+  float3 tr = tex2Dlod(src, float4(uv + float2( d.x, -d.y), 0.0, 0.0)).rgb;
+  float3 l  = tex2Dlod(src, float4(uv + float2(-d.x,  0.0), 0.0, 0.0)).rgb;
+  float3 r  = tex2Dlod(src, float4(uv + float2( d.x,  0.0), 0.0, 0.0)).rgb;
+  float3 bl = tex2Dlod(src, float4(uv + float2(-d.x,  d.y), 0.0, 0.0)).rgb;
+  float3 b  = tex2Dlod(src, float4(uv + float2( 0.0,  d.y), 0.0, 0.0)).rgb;
+  float3 br = tex2Dlod(src, float4(uv + float2( d.x,  d.y), 0.0, 0.0)).rgb;
+  // Tighter edge-preserving bilateral smooth (~30% less blur, keeps details crisp while removing asphalt grime)
+  float3 sm = c * 3.0;
+  float wsum = 3.0;
+  float3 df; float w;
+  df = tl - c; w = exp(-dot(df, df) * 55.0); sm += tl * w; wsum += w;
+  df = t  - c; w = exp(-dot(df, df) * 55.0); sm += t  * w; wsum += w;
+  df = tr - c; w = exp(-dot(df, df) * 55.0); sm += tr * w; wsum += w;
+  df = l  - c; w = exp(-dot(df, df) * 55.0); sm += l  * w; wsum += w;
+  df = r  - c; w = exp(-dot(df, df) * 55.0); sm += r  * w; wsum += w;
+  df = bl - c; w = exp(-dot(df, df) * 55.0); sm += bl * w; wsum += w;
+  df = b  - c; w = exp(-dot(df, df) * 55.0); sm += b  * w; wsum += w;
+  df = br - c; w = exp(-dot(df, df) * 55.0); sm += br * w; wsum += w;
+  float3 clean = lerp(c, sm / wsum, 0.70);
+  // Balanced luma Sobel: solid outlines on bold car/building edges without marking flat asphalt noise
+  float gx = Luma(tr) + 2.0 * Luma(r) + Luma(br) - Luma(tl) - 2.0 * Luma(l) - Luma(bl);
+  float gy = Luma(bl) + 2.0 * Luma(b) + Luma(br) - Luma(tl) - 2.0 * Luma(t) - Luma(tr);
+  float c_edge = smoothstep(0.35, 0.85, sqrt(gx * gx + gy * gy)) * 0.80;
+  // 8-neighbour depth Laplacian (axis + diagonals): continuous 3D silhouettes, still zero on sloped roads
+  float d_edge = 0.0;
+  if (p0.w > 0.5) {
+    float zc  = LinZ(uv);
+    float zl  = LinZ(uv + float2(-d.x,  0.0));
+    float zr  = LinZ(uv + float2( d.x,  0.0));
+    float zt  = LinZ(uv + float2( 0.0, -d.y));
+    float zb  = LinZ(uv + float2( 0.0,  d.y));
+    float ztl = LinZ(uv + float2(-d.x, -d.y));
+    float zbr = LinZ(uv + float2( d.x,  d.y));
+    float ztr = LinZ(uv + float2( d.x, -d.y));
+    float zbl = LinZ(uv + float2(-d.x,  d.y));
+    float lap_ax = abs(2.0 * zc - zl - zr) + abs(2.0 * zc - zt - zb);
+    float lap_dg = (abs(2.0 * zc - ztl - zbr) + abs(2.0 * zc - ztr - zbl)) * 0.7;
+    d_edge = smoothstep(0.18, 0.65, max(lap_ax, lap_dg));
+  }
+  float edge = saturate(max(d_edge, c_edge) * (0.60 + 0.40 * s));
+  // Smooth cel luminance quantization + vivid colour pop
+  float y = max(Luma(clean), 1e-4);
+  float bands = lerp(8.5, 4.5, s);
+  float q = y * bands;
+  float fq = floor(q);
+  float yq = (fq + smoothstep(0.35, 0.65, q - fq)) / bands;
+  float3 cel = clean * (lerp(y, yq, 0.50 + 0.45 * s) / y);
+  float cy = Luma(cel);
+  cel = saturate(lerp(float3(cy, cy, cy), cel, 1.0 + 0.25 * s));
+  float3 res = lerp(cel, float3(0.05, 0.05, 0.08), edge);
+  float n = frac(52.9829189 * frac(dot(vp, float2(0.06711056, 0.00583715))));
+  return float4(res + (n - 0.5) * p1.x, 1.0);
+}
+)";
+
+// Visual Filter: Halftone / Pop-Art (Spider-Verse style rotated colour dot screen on comic-boosted colour).
+// c0 = (width, height, strength, res_scale), c1 = (dither_step, 0, 0, 0).
+const char kHalftonePs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p0.z;
+  float pitch = lerp(3.0, 6.0, s) * p0.w;
+  // Rotate dot screen by 30 degrees so dots read like classic comic print
+  const float ca = 0.8660254, sa = 0.5;
+  float2 rp = float2(ca * vp.x - sa * vp.y, sa * vp.x + ca * vp.y) / pitch;
+  float2 cell = floor(rp) + 0.5;
+  float2 local = frac(rp) - 0.5;
+  // Sample colour at the dot centre in screen space
+  float2 sp = float2(ca * cell.x + sa * cell.y, -sa * cell.x + ca * cell.y) * pitch;
+  float2 suv = saturate(sp / p0.xy);
+  float3 c = tex2Dlod(src, float4(suv, 0.0, 0.0)).rgb;
+  float3 orig = tex2Dlod(src, float4(uv, 0.0, 0.0)).rgb;
+  float y = dot(c, float3(0.299, 0.587, 0.114));
+  // Vivid comic saturation
+  float3 pop = saturate(lerp(float3(y, y, y), c, 1.25 + 0.25 * s));
+  float dot_r = sqrt(saturate(1.0 - y)) * 0.50;
+  float d = length(local);
+  float in_dot = smoothstep(dot_r + 0.08, dot_r - 0.08, d);
+  // Warm paper highlights between dots, rich inked colour inside dots
+  float3 paper = lerp(pop * 0.35 + float3(0.60, 0.60, 0.55), pop, 0.45);
+  float3 ink = pop * 0.85;
+  float3 ht = lerp(paper, ink, in_dot);
+  float3 res = lerp(orig, ht, 0.45 + 0.55 * s);
+  float n = frac(52.9829189 * frac(dot(vp, float2(0.06711056, 0.00583715))));
+  return float4(saturate(res + (n - 0.5) * p1.x), 1.0);
+}
+)";
+
+// Visual Filter: Pencil Sketch (warm paper, depth+luma ink outlines, multi-layer cross-hatching in shadows).
+// c0 = (texel_u * scale, texel_v * scale, strength, has_depth), c1 = (dither_step, res_scale, 0, 0).
+const char kSketchPs[] = R"(
+sampler2D src : register(s0);
+sampler2D depth_tex : register(s1);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float LinZ(float2 uv) {
+  return -log2(max(1.0 - tex2Dlod(depth_tex, float4(uv, 0.0, 0.0)).r, 1e-7));
+}
+float Luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float2 d = p0.xy;
+  float s = p0.z;
+  float3 c = tex2Dlod(src, float4(uv, 0.0, 0.0)).rgb;
+  float y = Luma(c);
+  // Luma Sobel edges
+  float tl = Luma(tex2Dlod(src, float4(uv + float2(-d.x, -d.y), 0.0, 0.0)).rgb);
+  float t  = Luma(tex2Dlod(src, float4(uv + float2( 0.0, -d.y), 0.0, 0.0)).rgb);
+  float tr = Luma(tex2Dlod(src, float4(uv + float2( d.x, -d.y), 0.0, 0.0)).rgb);
+  float l  = Luma(tex2Dlod(src, float4(uv + float2(-d.x,  0.0), 0.0, 0.0)).rgb);
+  float r  = Luma(tex2Dlod(src, float4(uv + float2( d.x,  0.0), 0.0, 0.0)).rgb);
+  float bl = Luma(tex2Dlod(src, float4(uv + float2(-d.x,  d.y), 0.0, 0.0)).rgb);
+  float b  = Luma(tex2Dlod(src, float4(uv + float2( 0.0,  d.y), 0.0, 0.0)).rgb);
+  float br = Luma(tex2Dlod(src, float4(uv + float2( d.x,  d.y), 0.0, 0.0)).rgb);
+  float gx = tr + 2.0 * r + br - tl - 2.0 * l - bl;
+  float gy = bl + 2.0 * b + br - tl - 2.0 * t - tr;
+  float c_edge = smoothstep(0.18, 0.55, sqrt(gx * gx + gy * gy));
+  float d_edge = 0.0;
+  if (p0.w > 0.5) {
+    float ztl = LinZ(uv + float2(-d.x, -d.y));
+    float zt  = LinZ(uv + float2( 0.0, -d.y));
+    float ztr = LinZ(uv + float2( d.x, -d.y));
+    float zl  = LinZ(uv + float2(-d.x,  0.0));
+    float zr  = LinZ(uv + float2( d.x,  0.0));
+    float zbl = LinZ(uv + float2(-d.x,  d.y));
+    float zb  = LinZ(uv + float2( 0.0,  d.y));
+    float zbr = LinZ(uv + float2( d.x,  d.y));
+    float zgx = ztr + 2.0 * zr + zbr - ztl - 2.0 * zl - zbl;
+    float zgy = zbl + 2.0 * zb + zbr - ztl - 2.0 * zt - ztr;
+    d_edge = smoothstep(0.45, 1.25, sqrt(zgx * zgx + zgy * zgy));
+  }
+  float edge = saturate(max(d_edge, c_edge * 0.85));
+  // Classic 3-layer diagonal cross-hatching scaled to 1080p baseline
+  float2 hp = vp / max(p1.y, 0.4);
+  float h1 = abs(frac((hp.x + hp.y) * 0.15) - 0.5);
+  float h2 = abs(frac((hp.x - hp.y) * 0.15) - 0.5);
+  float h3 = abs(frac((hp.x + hp.y * 0.35) * 0.20) - 0.5);
+  float shade = 1.0;
+  if (y < 0.70) shade -= smoothstep(0.15, 0.04, h1) * 0.30;
+  if (y < 0.45) shade -= smoothstep(0.15, 0.04, h2) * 0.30;
+  if (y < 0.20) shade -= smoothstep(0.15, 0.04, h3) * 0.30;
+  float paper_n = frac(52.9829189 * frac(dot(vp, float2(0.06711056, 0.00583715))));
+  float3 paper = float3(0.95, 0.90, 0.85) * (0.95 + 0.06 * paper_n);
+  float3 ink = float3(0.10, 0.09, 0.11);
+  float3 sketched = lerp(paper * saturate(shade), ink, edge * (0.7 + 0.3 * s));
+  // At lower strength keep a hint of coloured-pencil wash
+  float3 res = lerp(c * 0.35 + sketched * 0.65, sketched, saturate(s * 1.15));
+  return float4(saturate(res), 1.0);
+}
+)";
+
+// Anisotropic Kuwahara oil-painting filter (after Kyprianidis et al., 2009):
+// 1) Structure tensor from RGB Sobel gradients -> (E, F, G) in half-res A16B16G16R16F.
+const char kKuwaharaTensorPs[] = R"(
+sampler2D src : register(s0);
+float4 texel : register(c0);
+float4 main(float2 uv : TEXCOORD0) : COLOR {
+  float2 d = texel.xy;
+  float3 tl = tex2Dlod(src, float4(uv + float2(-d.x, -d.y), 0.0, 0.0)).rgb;
+  float3 t  = tex2Dlod(src, float4(uv + float2( 0.0, -d.y), 0.0, 0.0)).rgb;
+  float3 tr = tex2Dlod(src, float4(uv + float2( d.x, -d.y), 0.0, 0.0)).rgb;
+  float3 l  = tex2Dlod(src, float4(uv + float2(-d.x,  0.0), 0.0, 0.0)).rgb;
+  float3 r  = tex2Dlod(src, float4(uv + float2( d.x,  0.0), 0.0, 0.0)).rgb;
+  float3 bl = tex2Dlod(src, float4(uv + float2(-d.x,  d.y), 0.0, 0.0)).rgb;
+  float3 b  = tex2Dlod(src, float4(uv + float2( 0.0,  d.y), 0.0, 0.0)).rgb;
+  float3 br = tex2Dlod(src, float4(uv + float2( d.x,  d.y), 0.0, 0.0)).rgb;
+  float3 gx = (tr + 2.0 * r + br - tl - 2.0 * l - bl) * 0.25;
+  float3 gy = (bl + 2.0 * b + br - tl - 2.0 * t - tr) * 0.25;
+  return float4(dot(gx, gx), dot(gx, gy), dot(gy, gy), 1.0);
+}
+)";
+// 2a) Horizontal 5-tap bilinear Gaussian blur of the structure tensor (exact equivalent of 7-tap Gaussian).
+const char kKuwaharaBlurXPs[] = R"(
+sampler2D src : register(s0);
+float4 stepv : register(c0);
+float4 main(float2 uv : TEXCOORD0) : COLOR {
+  float2 s = stepv.xy;
+  float3 c = tex2Dlod(src, float4(uv, 0.0, 0.0)).rgb * 0.21610;
+  c += (tex2Dlod(src, float4(uv - 1.40735 * s, 0.0, 0.0)).rgb + tex2Dlod(src, float4(uv + 1.40735 * s, 0.0, 0.0)).rgb) * 0.32179;
+  c += (tex2Dlod(src, float4(uv - 3.0 * s, 0.0, 0.0)).rgb + tex2Dlod(src, float4(uv + 3.0 * s, 0.0, 0.0)).rgb) * 0.07016;
+  return float4(c, 1.0);
+}
+)";
+// 2b) Vertical 5-tap bilinear Gaussian blur + eigendecomposition -> (tangent.x, tangent.y, anisotropy, 1).
+const char kKuwaharaBlurYPs[] = R"(
+sampler2D src : register(s0);
+float4 stepv : register(c0);
+float4 main(float2 uv : TEXCOORD0) : COLOR {
+  float2 s = stepv.xy;
+  float3 sum = tex2Dlod(src, float4(uv, 0.0, 0.0)).rgb * 0.21610;
+  sum += (tex2Dlod(src, float4(uv - 1.40735 * s, 0.0, 0.0)).rgb + tex2Dlod(src, float4(uv + 1.40735 * s, 0.0, 0.0)).rgb) * 0.32179;
+  sum += (tex2Dlod(src, float4(uv - 3.0 * s, 0.0, 0.0)).rgb + tex2Dlod(src, float4(uv + 3.0 * s, 0.0, 0.0)).rgb) * 0.07016;
+  float E = sum.x, F = sum.y, G = sum.z;
+  float d = sqrt(max((E - G) * (E - G) + 4.0 * F * F, 0.0));
+  float l1 = 0.5 * (E + G + d);
+  float l2 = 0.5 * (E + G - d);
+  float2 g = (E >= G) ? float2(l1 - G, F) : float2(F, l1 - E);
+  float2 t = float2(-g.y, g.x);
+  float tl = length(t);
+  t = (tl > 1e-6) ? (t / tl) : float2(1.0, 0.0);
+  float A = (l1 + l2 > 1e-6) ? saturate((l1 - l2) / (l1 + l2)) : 0.0;
+  return float4(t.x, t.y, A, 1.0);
+}
+)";
+// 3) Full-res 8-sector polynomial Anisotropic Kuwahara oil-painting filter (R = 4, 9x9 kernel, ps_3_0, no dynamic indexing)
+// with crisp stroke separation, subtle impasto relief, specular/fire pop, directional canvas grain, and poster grade.
+// c0 = (step_u, step_v, aniso_gain, eps_scaled), c1 = (dither_step, has_depth, strength, res_scale).
+const char kKuwaharaPs[] = R"(
+sampler2D src : register(s0);
+sampler2D tfm : register(s1);
+sampler2D depth_tex : register(s2);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float Hash2(float2 p) {
+  float3 p3 = frac(float3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return frac((p3.x + p3.y) * p3.z);
+}
+float Luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+#define KUW_FIN(m, sq, eps, outc) { \
+  float invw = 1.0 / max((m).w, 1e-6); \
+  float3 mn = (m).rgb * invw; \
+  float sg = max((sq) * invw - dot(mn, mn), 0.0); \
+  float d = sg * 100.0 + (eps); \
+  float d2 = d * d; \
+  float w = 1.0 / max(d2 * d2 * d2, 1e-12); \
+  outc += float4(mn * w, w); \
+}
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p1.z;
+  float3 tf = tex2Dlod(tfm, float4(uv, 0.0, 0.0)).rgb;
+  float2 tdir = tf.xy;
+  float tlen = length(tdir);
+  tdir = (tlen > 1e-5) ? (tdir / tlen) : float2(1.0, 0.0);
+  float ct = tdir.x, st = tdir.y, A = saturate(tf.z);
+  float z_boost = 1.0;
+  if (p1.y > 0.5) {
+    float z = -log2(max(1.0 - tex2Dlod(depth_tex, float4(uv, 0.0, 0.0)).r, 1e-7));
+    z_boost = lerp(1.0, 1.25, smoothstep(2.5, 8.5, z));
+  }
+  float2 step_uv = p0.xy * z_boost;
+  float sx = 0.25;
+  float sy = 0.25 * (1.0 + p0.z * A);
+  float4 M = float4(ct * sx, st * sx, -st * sy, ct * sy);
+  const float zeta = 0.55;
+  const float eta = 2.514;
+
+  float4 m0 = 0, m1 = 0, m2 = 0, m3 = 0, m4 = 0, m5 = 0, m6 = 0, m7 = 0;
+  float4 sq03 = 0, sq47 = 0;
+  // Tight disk bounds (x^2 + y^2 <= 16): since sx = 0.25 and sy >= 0.25, all 32 corner points outside this disk
+  // always satisfy r2 > 1.0 for every orientation/anisotropy. Cuts loop iterations from 81 to 49 with identical output.
+  [loop]
+  for (int y = -4; y <= 4; ++y) {
+    int ay = abs(y);
+    int xlim = (ay == 0) ? 4 : (ay <= 2 ? 3 : (ay == 3 ? 2 : 0));
+    float fy = (float)y;
+    float vx_y = fy * M.y;
+    float vy_y = fy * M.w;
+    float uv_y = uv.y + fy * step_uv.y;
+    [loop]
+    for (int x = -xlim; x <= xlim; ++x) {
+      float fx = (float)x;
+      float vx = fx * M.x + vx_y;
+      float vy = fx * M.z + vy_y;
+      float r2 = vx * vx + vy * vy;
+      if (r2 <= 1.0) {
+        float3 c = tex2Dlod(src, float4(uv.x + fx * step_uv.x, uv_y, 0.0, 0.0)).rgb;
+        float c2 = dot(c, c);
+        float g = 1.0 - 0.53 * r2;
+        g *= g;
+        float vxx = zeta - eta * vx * vx;
+        float vyy = zeta - eta * vy * vy;
+        float rx = 0.70710678 * (vx - vy);
+        float ry = 0.70710678 * (vx + vy);
+        float rxx = zeta - eta * rx * rx;
+        float ryy = zeta - eta * ry * ry;
+        float4 z03 = max(0.0, float4( vy + vxx,  ry + rxx, -vx + vyy, -rx + ryy));
+        float4 z47 = max(0.0, float4(-vy + vxx, -ry + rxx,  vx + vyy,  rx + ryy));
+        float4 w03 = z03 * z03 * g;
+        float4 w47 = z47 * z47 * g;
+        float4 c1 = float4(c, 1.0);
+        m0 += c1 * w03.x; m1 += c1 * w03.y; m2 += c1 * w03.z; m3 += c1 * w03.w;
+        m4 += c1 * w47.x; m5 += c1 * w47.y; m6 += c1 * w47.z; m7 += c1 * w47.w;
+        sq03 += w03 * c2;
+        sq47 += w47 * c2;
+      }
+    }
+  }
+  float4 acc = 0;
+  float eps = p0.w;
+  KUW_FIN(m0, sq03.x, eps, acc)
+  KUW_FIN(m1, sq03.y, eps, acc)
+  KUW_FIN(m2, sq03.z, eps, acc)
+  KUW_FIN(m3, sq03.w, eps, acc)
+  KUW_FIN(m4, sq47.x, eps, acc)
+  KUW_FIN(m5, sq47.y, eps, acc)
+  KUW_FIN(m6, sq47.z, eps, acc)
+  KUW_FIN(m7, sq47.w, eps, acc)
+  float3 paint = acc.rgb / max(acc.w, 1e-6);
+
+  // Subtle impasto relief + luminance-only specular pop (keeps coloured surfaces at natural Oil Paint saturation)
+  float2 perp = float2(-st, ct) * (p0.xy * 1.10);
+  float3 c_orig = tex2Dlod(src, float4(uv, 0.0, 0.0)).rgb;
+  float y_p = Luma(tex2Dlod(src, float4(uv + perp, 0.0, 0.0)).rgb);
+  float y_m = Luma(tex2Dlod(src, float4(uv - perp, 0.0, 0.0)).rgb);
+  float relief = (y_p - y_m) * (0.15 + 0.15 * s);
+  float edge_dark = smoothstep(0.20, 0.60, abs(y_p - y_m)) * (0.08 + 0.10 * s);
+  float spec = max(Luma(c_orig) - 0.80, 0.0) * (0.15 + 0.15 * s);
+  paint = paint * (1.0 - edge_dark) + relief * float3(0.25, 0.25, 0.30) + spec;
+
+  // Delicate directional canvas/bristle texture aligned with the stroke tangent
+  float2 vps = vp / max(p1.w, 0.4);
+  float along = (ct * vps.x + st * vps.y) * 0.10;
+  float across = (-st * vps.x + ct * vps.y) * 0.85;
+  float bristle = Hash2(floor(float2(along, across))) - 0.5;
+  paint += bristle * (0.015 + 0.015 * s) * (0.40 + 0.60 * A);
+
+  // Restrained poster finish (~20% mix: slight contrast & cool steel shadows, neutral saturation)
+  float3 graded = saturate((paint - 0.50) * (1.05 + 0.05 * s) + 0.50);
+  float gy = Luma(graded);
+  graded *= lerp(float3(0.96, 0.98, 1.04), float3(1.00, 1.00, 1.00), smoothstep(0.15, 0.80, gy));
+  float2 p = uv * 2.0 - 1.0;
+  graded *= saturate(1.02 - dot(p, p) * (0.10 * s));
+  float3 res = lerp(paint, saturate(graded), 0.20);
+  float n = frac(52.9829189 * frac(dot(vp, float2(0.06711056, 0.00583715))));
+  return float4(saturate(res + (n - 0.5) * p1.x), 1.0);
+}
+)";
+
+// Visual Filter: Sin City / Noir Red (high-contrast monochrome keeping reds, brake lights, fire and explosions).
+// c0 = (strength, 0, 0, 0), c1 = (dither_step, 0, 0, 0).
+const char kNoirRedPs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p0.x;
+  float3 c = tex2Dlod(src, float4(uv, 0.0, 0.0)).rgb;
+  float y = dot(c, float3(0.299, 0.587, 0.114));
+  float contrast = smoothstep(0.03, 0.95, y);
+  float bw = lerp(y, contrast, 0.35 + 0.65 * s);
+  float3 mono = float3(bw, bw, bw);
+  // Keep saturated reds and fiery oranges (brake lights, sparks, flames, red power-play markers)
+  float red_dom = c.r - max(c.g, c.b);
+  float orange_dom = min(c.r - c.b, c.g - c.b) * 0.65;
+  float warmth = max(red_dom, orange_dom);
+  float mask = smoothstep(0.10, 0.30, warmth) * smoothstep(0.10, 0.25, c.r - c.b);
+  float3 vivid = saturate(lerp(mono, c, 1.0 + 0.45 * s));
+  float3 res = lerp(mono, vivid, mask);
+  // Subtle noir vignette
+  float2 p = uv * 2.0 - 1.0;
+  res *= lerp(1.0, saturate(1.0 - dot(p, p) * 0.25), s);
+  float n = frac(52.9829189 * frac(dot(vp, float2(0.06711056, 0.00583715))));
+  res += (n - 0.5) * max(p1.x, 0.025 * s);
+  return float4(saturate(res), 1.0);
+}
+)";
+
+// Visual Filter: 1920s Old Film (warm sepia, projector flicker, vertical scratches, dust specks, vintage vignette).
+// c0 = (strength, time_tick, res_scale, 0).
+const char kOldFilmPs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float Hash1(float x) {
+  x = frac(x * 0.1031);
+  x *= x + 33.33;
+  x *= x + x;
+  return frac(x);
+}
+float Hash2(float2 p) {
+  float3 p3 = frac(float3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return frac((p3.x + p3.y) * p3.z);
+}
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p0.x;
+  float t = p0.y;
+  // Subtle projector gate weave (tiny vertical jitter)
+  float weave = (Hash1(floor(t * 0.5) * 3.7) - 0.5) * (0.002 * s);
+  float3 c = tex2Dlod(src, float4(uv.x, saturate(uv.y + weave), 0.0, 0.0)).rgb;
+  float y = dot(c, float3(0.299, 0.587, 0.114));
+  // Soft vintage contrast + warm sepia tone
+  float fy = smoothstep(0.03, 0.95, y);
+  float3 sepia = float3(1.10, 0.90, 0.70) * fy + float3(0.04, 0.025, 0.01);
+  // Projector lamp flicker
+  float flick = 1.0 + (Hash1(floor(t * 0.5) * 19.3) - 0.5) * (0.12 * s);
+  sepia *= flick;
+  // Hairline intermittent vertical film scratches (1 virtual 1080p px wide, subtle)
+  float rs = max(p0.z, 0.4);
+  float sx = floor(vp.x / rs);
+  float sh = Hash1(sx + floor(t * 0.15) * 7.1);
+  float s_seg = smoothstep(0.35, 0.65, Hash2(float2(sx, floor(uv.y * 5.0) + floor(t * 0.15) * 3.3)));
+  float scratch = smoothstep(0.9975, 0.9996, sh) * s_seg * (0.15 * s);
+  // Occasional film dust specks
+  float2 dust_cell = floor(vp / (6.0 * rs));
+  float dh = Hash2(dust_cell + float2(floor(t * 0.5) * 11.3, floor(t * 0.5) * 5.7));
+  float dust = smoothstep(0.9992, 0.9999, dh) * (0.45 * s);
+  // Organic film grain + deep vintage oval vignette
+  float gn = Hash2(floor(vp / rs) + float2(t * 7.3, t * 17.9));
+  sepia += (gn - 0.5) * (0.10 * s) + scratch - dust;
+  float2 p = uv * 2.0 - 1.0;
+  sepia *= lerp(1.0, saturate(1.10 - dot(p, p) * 0.40), 0.5 + 0.5 * s);
+  float3 res = lerp(c, saturate(sepia), 0.40 + 0.60 * s);
+  return float4(saturate(res), 1.0);
+}
+)";
+
+// Visual Filter: CRT / TV Broadcast (gentle curvature, edge RGB convergence, scanlines, triad mask, subtle RF static).
+// c0 = (width, height, strength, res_scale), c1 = (dither_step, time_tick, 0, 0).
+const char kCrtPs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p0.z;
+  float2 p = uv * 2.0 - 1.0;
+  // Gentle CRT barrel curvature
+  float r2 = dot(p, p);
+  float2 cp = p * (1.0 + r2 * (0.045 * s));
+  float2 cuv = cp * 0.5 + 0.5;
+  if (cuv.x < 0.0 || cuv.x > 1.0 || cuv.y < 0.0 || cuv.y > 1.0) return float4(0.0, 0.0, 0.0, 1.0);
+  // Subtle RGB convergence shift near edges
+  float2 ca = cp * (0.0035 * s);
+  float3 c;
+  c.r = tex2Dlod(src, float4(cuv + ca, 0.0, 0.0)).r;
+  c.g = tex2Dlod(src, float4(cuv, 0.0, 0.0)).g;
+  c.b = tex2Dlod(src, float4(cuv - ca, 0.0, 0.0)).b;
+  // Scanlines scaled to ~360-480 TV lines so they read cleanly at 1080p-4K without moire
+  float lines = min(p0.y * 0.5, 420.0);
+  float scan = 0.5 + 0.5 * sin(cuv.y * lines * 6.2831853);
+  c *= lerp(1.0, 0.70 + 0.35 * scan, s);
+  // Subtle RGB aperture grille triad scaled to 1080p baseline
+  float sub = frac((vp.x / max(p0.w, 0.4)) / 3.0);
+  float3 mask = sub < 0.333 ? float3(1.05, 0.95, 0.95) : sub < 0.666 ? float3(0.95, 1.05, 0.95) : float3(0.95, 0.95, 1.05);
+  c *= lerp(float3(1.0, 1.0, 1.0), mask, 0.65 * s);
+  // Smooth rounded CRT bezel always fades cleanly to black at the tube edge; corner vignette scales with strength
+  float2 vig = saturate((1.0 - abs(cp)) * 18.0);
+  c *= vig.x * vig.y;
+  c *= saturate(1.0 + 0.06 * s - r2 * (0.20 * s));
+  c *= 1.0 + 0.12 * s;
+  // Subtle animated 30 Hz RF broadcast static (keeps the CRT alive without muddying the picture)
+  float2 vps = floor(vp / max(p0.w * 1.5, 0.6));
+  float tv_n = frac(52.9829189 * frac(dot(vps + float2(p1.y * 17.0, p1.y * 11.0), float2(0.06711056, 0.00583715))));
+  c += (tv_n - 0.5) * (0.045 + 0.045 * s);
+  float n = frac(52.9829189 * frac(dot(vp, float2(0.06711056, 0.00583715))));
+  return float4(saturate(c + (n - 0.5) * p1.x), 1.0);
+}
+)";
+
+// Visual Filter: VHS Tape (analog YIQ chroma bleed, slow pronounced tracking band, soft streaked dropouts).
+// c0 = (texel_u, texel_v, strength, frame_seed), c1 = (dither_step, res_scale, 0, 0).
+const char kVhsPs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float Hash1(float x) {
+  x = frac(x * 0.1031);
+  x *= x + 33.33;
+  x *= x + x;
+  return frac(x);
+}
+float Hash2(float2 p) {
+  float3 p3 = frac(float3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return frac((p3.x + p3.y) * p3.z);
+}
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p0.z;
+  float t = p0.w;
+  // Pronounced VHS tracking distortion band rolling smoothly from above the top edge to below the bottom (~8.3 s cycle)
+  float roll_y = frac(t * 0.0020) * 1.50 - 0.25;
+  float dy_roll = uv.y - roll_y;
+  float in_roll = exp(-dy_roll * dy_roll * 160.0);
+  // Stable picture outside the band; pronounced horizontal tear inside the tracking band
+  float line_id = floor(uv.y * 260.0);
+  float line_rnd = Hash1(line_id + floor(t * 0.5) * 13.7) - 0.5;
+  float tiny_wob = line_rnd * (0.30 + 9.0 * in_roll) + sin(uv.y * 90.0 + t * 0.4) * 3.5 * in_roll;
+  float head = smoothstep(0.975, 1.0, uv.y) * sin(uv.y * 320.0 + t * 0.7) * 4.0;
+  float2 suv = float2(saturate(uv.x + (tiny_wob + head) * p0.x * s * p1.y), uv.y);
+  // Sharp luma, blurred & shifted chroma (YIQ) like real VHS bandwidth
+  float3 c0 = tex2Dlod(src, float4(suv, 0.0, 0.0)).rgb;
+  float dx = p0.x * (3.0 * s * p1.y);
+  float3 cm = (tex2Dlod(src, float4(suv + float2(-2.0 * dx, 0.0), 0.0, 0.0)).rgb +
+               tex2Dlod(src, float4(suv + float2(-dx, 0.0), 0.0, 0.0)).rgb +
+               c0 +
+               tex2Dlod(src, float4(suv + float2(dx, 0.0), 0.0, 0.0)).rgb) * 0.25;
+  float y = dot(c0, float3(0.299, 0.587, 0.114));
+  float i = dot(cm, float3(0.596, -0.274, -0.322));
+  float q = dot(cm, float3(0.211, -0.523,  0.312));
+  float3 res = float3(y + 0.956 * i + 0.621 * q, y - 0.272 * i - 0.647 * q, y - 1.106 * i + 1.703 * q);
+  // 90s magnetic tape colour grade: slightly faded saturation, lifted cool-purple shadows, warm greenish-amber highs
+  float3 faded = lerp(float3(y, y, y), res, 1.0 - 0.20 * s);
+  float3 tint = lerp(float3(0.95, 0.95, 1.05), float3(1.05, 1.05, 0.90), saturate(y));
+  res = lerp(res, faded * tint + float3(0.025, 0.018, 0.035) * s, 0.45 + 0.55 * s);
+  res = lerp(res, float3(y, y, y), in_roll * 0.55 * s);
+  // Horizontal stretched analog static/ripple (strong & crisp inside the rolling tracking band)
+  float2 st_cell = floor(float2(vp.x / (3.0 * p1.y), vp.y / max(p1.y, 1.0)));
+  float static_n = Hash2(st_cell + float2(t * 7.3, t * 19.1));
+  float ripple = (static_n - 0.5) * (0.09 + 0.60 * in_roll) * s;
+  // Rare, thin analog tape dropouts with a soft fading horizontal tail (mostly near the tracking band)
+  float row_y = floor(vp.y / max(p1.y, 1.0));
+  float seg_x = vp.x / (64.0 * p1.y);
+  float seg_id = floor(seg_x);
+  float seg_f = frac(seg_x);
+  float drop_h = Hash2(float2(seg_id, row_y) + float2(floor(t * 0.5) * 3.1, floor(t * 0.5) * 11.7));
+  float drop_gate = smoothstep(0.9985 - 0.015 * in_roll, 0.9998, drop_h);
+  float tail = exp(-seg_f * 5.0) * smoothstep(0.0, 0.08, seg_f);
+  float dropout = drop_gate * tail * (0.45 + 0.45 * s);
+  res += ripple + dropout;
+  res *= 1.0 - 0.07 * s * (0.5 + 0.5 * sin(uv.y * 680.0));
+  return float4(saturate(res), 1.0);
+}
+)";
+
+// Visual Filter: PS1 / Retro (pixelation + 4x4 ordered Bayer dithering + colour depth quantization).
+// c0 = (width, height, strength, res_scale), c1 = (0, 0, 0, 0).
+const char kRetroPs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float Bayer4(float2 p) {
+  float2 c = floor(frac(p * 0.25) * 4.0);
+  float2 lo = floor(frac(c * 0.5) * 2.0);
+  float2 hi = floor(c * 0.5);
+  float a = lo.x * 2.0 + lo.y;
+  float b = hi.x * 2.0 + hi.y;
+  // Classic 4x4 Bayer matrix normalized to [0, 1) without bitwise ops (ps_3_0)
+  float m = (a < 0.5) ? 0.0 : (a < 1.5) ? 12.0 : (a < 2.5) ? 8.0 : 4.0;
+  m += (b < 0.5) ? 0.0 : (b < 1.5) ? 3.0 : (b < 2.5) ? 2.0 : 1.0;
+  return (m + 0.5) / 16.0;
+}
+float4 main(float2 uv : TEXCOORD0) : COLOR {
+  float s = p0.z;
+  float px = floor((1.0 + 4.0 * s) * p0.w + 0.5);
+  px = max(px, 1.0);
+  float2 grid = p0.xy / px;
+  float2 cell = floor(uv * grid);
+  float2 suv = (cell + 0.5) / grid;
+  float3 c = tex2Dlod(src, float4(suv, 0.0, 0.0)).rgb;
+  // Classic 90s PS1 arcade colour grade (Ridge Racer / GT2): punchy contrast, cool shadows, warm golden highlights
+  float ry = dot(c, float3(0.299, 0.587, 0.114));
+  float3 graded = lerp(float3(ry, ry, ry), c, 1.0 + 0.20 * s);
+  graded = saturate((graded - 0.5) * (1.0 + 0.15 * s) + 0.5);
+  graded *= lerp(float3(0.95, 0.95, 1.10), float3(1.05, 1.00, 0.90), saturate(ry));
+  c = lerp(c, saturate(graded), 0.55 + 0.45 * s);
+  float levels = lerp(30.0, 12.0, s);
+  float d = (Bayer4(cell) - 0.5) * (0.55 / levels);
+  float3 q = floor(saturate(c + d) * levels + 0.5) / levels;
+  return float4(q, 1.0);
+}
+)";
+
+// Visual Filter: Game Boy DMG-01 (4-colour olive palette, ordered Bayer 4x4 dithering, LCD pixel grid).
+// c0 = (width, height, strength, res_scale).
+const char kGameboyPs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float Bayer4(float2 p) {
+  float2 c = floor(frac(p * 0.25) * 4.0);
+  float2 lo = floor(frac(c * 0.5) * 2.0);
+  float2 hi = floor(c * 0.5);
+  float a = lo.x * 2.0 + lo.y;
+  float b = hi.x * 2.0 + hi.y;
+  float m = (a < 0.5) ? 0.0 : (a < 1.5) ? 12.0 : (a < 2.5) ? 8.0 : 4.0;
+  m += (b < 0.5) ? 0.0 : (b < 1.5) ? 3.0 : (b < 2.5) ? 2.0 : 1.0;
+  return (m + 0.5) / 16.0;
+}
+float4 main(float2 uv : TEXCOORD0) : COLOR {
+  float s = p0.z;
+  float px = floor((1.0 + 4.0 * s) * p0.w + 0.5);
+  px = max(px, 1.0);
+  float2 grid = p0.xy / px;
+  float2 pos = uv * grid;
+  float2 cell = floor(pos);
+  float2 sub = frac(pos);
+  float2 suv = (cell + 0.5) / grid;
+  float3 c = tex2Dlod(src, float4(suv, 0.0, 0.0)).rgb;
+  float y = dot(c, float3(0.299, 0.587, 0.114));
+  float q = floor(saturate(y + (Bayer4(cell) - 0.5) * 0.25) * 3.0 + 0.5);
+  float3 pal = (q < 0.5) ? float3(0.06, 0.20, 0.06)
+             : (q < 1.5) ? float3(0.20, 0.40, 0.20)
+             : (q < 2.5) ? float3(0.55, 0.65, 0.06)
+                         : float3(0.60, 0.75, 0.06);
+  // Subtle DMG LCD sub-pixel grid gap
+  float gap = smoothstep(0.0, 0.12, sub.x) * smoothstep(0.0, 0.12, sub.y);
+  pal *= lerp(1.0, 0.85 + 0.15 * gap, s);
+  return float4(pal, 1.0);
+}
+)";
+
+// Visual Filter: Matrix (procedural digital glyphs + falling emerald code rain over darkened scene).
+// c0 = (width, height, strength, res_scale), c1 = (time_sec, 0, 0, 0).
+const char kMatrixPs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float Hash1(float x) {
+  x = frac(x * 0.1031);
+  x *= x + 33.33;
+  x *= x + x;
+  return frac(x);
+}
+float Hash2(float2 p) {
+  float3 p3 = frac(float3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return frac((p3.x + p3.y) * p3.z);
+}
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p0.z;
+  float t = p1.x;
+  float cell_sz = floor((3.0 + 4.0 * s) * p0.w + 0.5);
+  cell_sz = max(cell_sz, 3.0);
+  float2 grid = p0.xy / cell_sz;
+  float2 cell = floor(uv * grid);
+  float2 sub = frac(uv * grid);
+  float2 suv = (cell + 0.5) / grid;
+  float3 c = tex2Dlod(src, float4(suv, 0.0, 0.0)).rgb;
+  float y = dot(c, float3(0.299, 0.587, 0.114));
+  // Procedural 4x4 glyph pattern per cell (changes slowly over time)
+  float2 px4 = floor(sub * 4.0);
+  float border = step(0.12, sub.x) * step(sub.x, 0.88) * step(0.10, sub.y) * step(sub.y, 0.90);
+  float g_seed = floor(t * 3.0 + Hash2(cell) * 17.0);
+  float glyph = step(0.40 - y * 0.30, Hash2(px4 + cell * 5.0 + float2(g_seed, g_seed * 1.7))) * border;
+  // Falling rain drop per column (subtle so the track stays readable)
+  float col_spd = 0.20 + Hash1(cell.x * 1.37) * 0.45;
+  float col_off = Hash1(cell.x * 2.91);
+  float head_y = frac(t * col_spd + col_off);
+  float dist = frac(head_y - uv.y);
+  float tail = exp(-dist * 7.5);
+  float head = smoothstep(0.035, 0.0, dist);
+  float bright = saturate(y * 1.15 + tail * 0.30);
+  float3 green = float3(0.04, 0.95, 0.30) * bright * glyph + float3(0.35, 0.50, 0.40) * head * glyph;
+  float3 bg = float3(0.01, 0.06, 0.02) * (0.4 + y);
+  float3 mat = bg + green;
+  float3 res = lerp(c, saturate(mat), 0.45 + 0.55 * s);
+  return float4(saturate(res), 1.0);
+}
+)";
+
+// Visual Filter: Matrix HUD pass (runs at EndScene over the HUD; keeps text razor-sharp while tinting
+// non-green HUD elements into crisp Matrix emerald phosphor without darkening the already-green 3D scene).
+// c0 = (strength, 0, 0, 0).
+const char kMatrixHudPs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float4 main(float2 uv : TEXCOORD0) : COLOR {
+  float s = p0.x;
+  float3 c = tex2Dlod(src, float4(uv, 0.0, 0.0)).rgb;
+  float y = dot(c, float3(0.299, 0.587, 0.114));
+  // Preserve already-green Matrix scene pixels untouched; tint colourful/white HUD pixels into emerald phosphor.
+  float non_green = smoothstep(0.35, 0.65, max(c.r, c.b) / max(c.g, 0.05));
+  float3 em = float3(0.06, 0.98, 0.34) * pow(max(y, 0.0), 0.85) + float3(0.22, 0.30, 0.24) * smoothstep(0.75, 1.0, y);
+  float3 res = lerp(c, saturate(em), non_green * (0.55 + 0.45 * s));
+  return float4(saturate(res), 1.0);
+}
+)";
+
+// Visual Filter: TRON / Wireframe (dark cyber world with glowing cyan 3D depth silhouettes & fiery orange highlights).
+// c0 = (texel_u * scale, texel_v * scale, strength, has_depth), c1 = (dither_step, 0, 0, 0).
+const char kTronPs[] = R"(
+sampler2D src : register(s0);
+sampler2D depth_tex : register(s1);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float LinZ(float2 uv) {
+  return -log2(max(1.0 - tex2Dlod(depth_tex, float4(uv, 0.0, 0.0)).r, 1e-7));
+}
+float Luma(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float2 d = p0.xy;
+  float s = p0.z;
+  float3 c = tex2Dlod(src, float4(uv, 0.0, 0.0)).rgb;
+  float tl = Luma(tex2Dlod(src, float4(uv + float2(-d.x, -d.y), 0.0, 0.0)).rgb);
+  float t  = Luma(tex2Dlod(src, float4(uv + float2( 0.0, -d.y), 0.0, 0.0)).rgb);
+  float tr = Luma(tex2Dlod(src, float4(uv + float2( d.x, -d.y), 0.0, 0.0)).rgb);
+  float l  = Luma(tex2Dlod(src, float4(uv + float2(-d.x,  0.0), 0.0, 0.0)).rgb);
+  float r  = Luma(tex2Dlod(src, float4(uv + float2( d.x,  0.0), 0.0, 0.0)).rgb);
+  float bl = Luma(tex2Dlod(src, float4(uv + float2(-d.x,  d.y), 0.0, 0.0)).rgb);
+  float b  = Luma(tex2Dlod(src, float4(uv + float2( 0.0,  d.y), 0.0, 0.0)).rgb);
+  float br = Luma(tex2Dlod(src, float4(uv + float2( d.x,  d.y), 0.0, 0.0)).rgb);
+  float gx = tr + 2.0 * r + br - tl - 2.0 * l - bl;
+  float gy = bl + 2.0 * b + br - tl - 2.0 * t - tr;
+  float c_edge = smoothstep(0.18, 0.65, sqrt(gx * gx + gy * gy));
+  float d_edge = 0.0;
+  if (p0.w > 0.5) {
+    float zc  = LinZ(uv);
+    float zl  = LinZ(uv + float2(-d.x,  0.0));
+    float zr  = LinZ(uv + float2( d.x,  0.0));
+    float zt  = LinZ(uv + float2( 0.0, -d.y));
+    float zb  = LinZ(uv + float2( 0.0,  d.y));
+    float ztl = LinZ(uv + float2(-d.x, -d.y));
+    float zbr = LinZ(uv + float2( d.x,  d.y));
+    float ztr = LinZ(uv + float2( d.x, -d.y));
+    float zbl = LinZ(uv + float2(-d.x,  d.y));
+    float lap = max(abs(2.0 * zc - zl - zr) + abs(2.0 * zc - zt - zb),
+                    (abs(2.0 * zc - ztl - zbr) + abs(2.0 * zc - ztr - zbl)) * 0.7);
+    d_edge = smoothstep(0.15, 0.60, lap);
+  }
+  float edge = saturate(max(d_edge, c_edge * 0.75));
+  // Fire / tail-lights glow TRON-orange; everything else glows electric cyan
+  float warm = smoothstep(0.15, 0.40, c.r - c.b);
+  float3 line_col = lerp(float3(0.04, 0.90, 1.00), float3(1.00, 0.40, 0.06), warm);
+  float3 dark_world = c * float3(0.06, 0.10, 0.18) + float3(0.01, 0.02, 0.05);
+  float3 tron = dark_world + line_col * edge * (1.05 + 0.55 * s);
+  // Preserve bright explosions/headlights as glowing energy
+  float y = Luma(c);
+  tron += line_col * smoothstep(0.75, 1.0, y) * 0.55;
+  tron *= 0.95 + 0.05 * sin(uv.y * 1620.0);
+  float3 res = lerp(c, saturate(tron), 0.50 + 0.50 * s);
+  float n = frac(52.9829189 * frac(dot(vp, float2(0.06711056, 0.00583715))));
+  return float4(saturate(res + (n - 0.5) * p1.x), 1.0);
+}
+)";
+
+// Visual Filter: Synthwave / Outrun (punchy neon twilight: deep indigo shadows, vivid cyan mids, hot magenta glow).
+// c0 = (texel_u, texel_v, strength, res_scale), c1 = (dither_step, 0, 0, 0).
+const char kSynthwavePs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float3 NeonBloom(float2 uv, float2 d) {
+  float3 b = 0;
+  float3 s0 = tex2Dlod(src, float4(uv + float2(-d.x, -d.y), 0.0, 0.0)).rgb;
+  float3 s1 = tex2Dlod(src, float4(uv + float2( d.x, -d.y), 0.0, 0.0)).rgb;
+  float3 s2 = tex2Dlod(src, float4(uv + float2(-d.x,  d.y), 0.0, 0.0)).rgb;
+  float3 s3 = tex2Dlod(src, float4(uv + float2( d.x,  d.y), 0.0, 0.0)).rgb;
+  float3 s4 = tex2Dlod(src, float4(uv + float2( 2.0 * d.x, 0.0), 0.0, 0.0)).rgb;
+  float3 s5 = tex2Dlod(src, float4(uv + float2(-2.0 * d.x, 0.0), 0.0, 0.0)).rgb;
+  float3 s6 = tex2Dlod(src, float4(uv + float2(0.0,  2.0 * d.y), 0.0, 0.0)).rgb;
+  float3 s7 = tex2Dlod(src, float4(uv + float2(0.0, -2.0 * d.y), 0.0, 0.0)).rgb;
+  b += max(s0 - 0.70, 0.0) + max(s1 - 0.70, 0.0) + max(s2 - 0.70, 0.0) + max(s3 - 0.70, 0.0);
+  b += (max(s4 - 0.70, 0.0) + max(s5 - 0.70, 0.0) + max(s6 - 0.70, 0.0) + max(s7 - 0.70, 0.0)) * 0.6;
+  return b * 0.20;
+}
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p0.z;
+  float2 d = p0.xy * (2.5 * p0.w);
+  float3 c = tex2Dlod(src, float4(uv, 0.0, 0.0)).rgb;
+  float3 base = pow(max(c, 0.0), 1.0 + 0.15 * s);
+  float y = dot(base, float3(0.299, 0.587, 0.114));
+  // Punchy neon palette balanced between comfort and acid synthwave pop
+  float3 sh = float3(0.15, 0.03, 0.30);
+  float3 mid = float3(0.08, 0.60, 0.80);
+  float3 hi = float3(1.00, 0.25, 0.70);
+  float3 grade = y < 0.5 ? lerp(sh, mid, y * 2.0) : lerp(mid, hi, (y - 0.5) * 2.0);
+  float3 toned = lerp(base, base * (0.35 + grade * 1.30) + sh * (1.0 - y) * 0.50, 0.50 + 0.40 * s);
+  float fire = saturate((c.r - c.b) * 1.4) * smoothstep(0.30, 0.80, y);
+  toned = lerp(toned, toned * float3(1.20, 0.75, 0.95) + float3(0.15, 0.03, 0.08), fire * 0.6 * s);
+  float3 bloom = NeonBloom(uv, d);
+  float3 res = toned + bloom * float3(1.10, 0.40, 1.00) * (0.55 + 0.65 * s);
+  float ry = dot(res, float3(0.299, 0.587, 0.114));
+  res = saturate(lerp(float3(ry, ry, ry), res, 1.0 + 0.20 * s));
+  float n = frac(52.9829189 * frac(dot(vp, float2(0.06711056, 0.00583715))));
+  return float4(saturate(res + (n - 0.5) * p1.x), 1.0);
+}
+)";
+
+// Visual Filter: FLIR Thermal Vision (heat palette boosted by fire/lights + near-object depth warmth + sensor grain).
+// c0 = (strength, has_depth, time_tick, res_scale).
+const char kThermalPs[] = R"(
+sampler2D src : register(s0);
+sampler2D depth_tex : register(s1);
+float4 p0 : register(c0);
+float3 HeatPalette(float t) {
+  float3 c0 = float3(0.02, 0.02, 0.15);
+  float3 c1 = float3(0.30, 0.04, 0.50);
+  float3 c2 = float3(0.80, 0.10, 0.25);
+  float3 c3 = float3(1.00, 0.55, 0.04);
+  float3 c4 = float3(1.00, 0.95, 0.65);
+  if (t < 0.25) return lerp(c0, c1, t * 4.0);
+  if (t < 0.50) return lerp(c1, c2, (t - 0.25) * 4.0);
+  if (t < 0.75) return lerp(c2, c3, (t - 0.50) * 4.0);
+  return lerp(c3, c4, (t - 0.75) * 4.0);
+}
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p0.x;
+  float3 c = tex2Dlod(src, float4(uv, 0.0, 0.0)).rgb;
+  float y = dot(c, float3(0.299, 0.587, 0.114));
+  // Fire, sparks and red tail-lights read hotter
+  float fire = saturate(c.r - c.b * 0.8) * 0.45;
+  float near_boost = 0.0;
+  if (p0.y > 0.5) {
+    float z = -log2(max(1.0 - tex2Dlod(depth_tex, float4(uv, 0.0, 0.0)).r, 1e-7));
+    near_boost = (1.0 - smoothstep(2.0, 9.0, z)) * 0.18;
+  }
+  float heat = saturate(y * 0.85 + fire + near_boost);
+  heat = smoothstep(0.06, 0.95, heat);
+  float3 therm = HeatPalette(heat);
+  // Resolution-independent animated 30 Hz FLIR thermal sensor noise + faint horizontal micro-banding
+  float2 vps = floor(vp / max(p0.w * 1.5, 0.6));
+  float n = frac(52.9829189 * frac(dot(vps + float2(p0.z * 13.0, p0.z * 7.0), float2(0.06711056, 0.00583715))));
+  therm += (n - 0.5) * (0.055 + 0.075 * s);
+  therm *= 1.0 - 0.04 * s * (0.5 + 0.5 * sin(uv.y * 2160.0));
+  float3 res = lerp(c, therm, 0.45 + 0.55 * s);
+  return float4(saturate(res), 1.0);
+}
+)";
+
+// Visual Filter: Night Vision Goggles (shadow amplification, bright light bloom, green phosphor, tube grain & optics).
+// c0 = (strength, time_tick, aspect, res_scale).
+const char kNightVisionPs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float Hash2(float2 p) {
+  float3 p3 = frac(float3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return frac((p3.x + p3.y) * p3.z);
+}
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p0.x;
+  float t = p0.y;
+  float3 c = tex2Dlod(src, float4(uv, 0.0, 0.0)).rgb;
+  float y = dot(c, float3(0.299, 0.587, 0.114));
+  // Image intensifier lifts dark shadows strongly and blows out bright lamps/explosions
+  float amp = saturate(pow(max(y, 0.0), 0.60) * (1.25 + 0.35 * s));
+  float flash = smoothstep(0.75, 1.0, y) * (0.55 + 0.45 * s);
+  float3 nvg = float3(0.15, 1.00, 0.30) * amp + float3(0.80, 1.00, 0.85) * flash;
+  // Animated 30 Hz intensifier tube scintillation + fine scanlines (resolution-independent)
+  float2 vps = floor(vp / max(p0.w * 1.5, 0.6));
+  float gn = Hash2(vps + float2(t * 13.7, t * 29.3));
+  nvg += (gn - 0.5) * (0.14 + 0.12 * s);
+  nvg *= 1.0 - 0.08 * s * (0.5 + 0.5 * sin(uv.y * 2160.0));
+  // Circular goggle lens vignette (25% matches former 50% depth, scaling smoothly to 100%)
+  float2 p = uv * 2.0 - 1.0;
+  float r2 = dot(float2(p.x * p0.z * 0.60, p.y), float2(p.x * p0.z * 0.60, p.y));
+  nvg *= lerp(1.0, smoothstep(1.40, 0.55, r2), 0.70 + 0.30 * s);
+  float3 res = lerp(c, saturate(nvg), 0.45 + 0.55 * s);
+  return float4(saturate(res), 1.0);
+}
+)";
+
+// Visual Filter: Fisheye / GoPro action camera (strong spherical lens distortion + circular lens barrel frame).
+// c0 = (strength, aspect, 0, 0), c1 = (dither_step, 0, 0, 0).
+const char kFisheyePs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p0.x;
+  float2 p = uv * 2.0 - 1.0;
+  float2 pa = float2(p.x * p0.y, p.y);
+  float r = length(pa);
+  // +20% stronger spherical curvature
+  float k = 0.35 + 0.85 * s;
+  float nr = atan(r * k) / max(k, 1e-4);
+  float zoom = atan(k * 0.90) / max(k, 1e-4);
+  float2 dp = (r > 1e-5) ? (pa * (nr / (r * zoom))) : float2(0.0, 0.0);
+  float2 fuv = float2(dp.x / p0.y, dp.y) * 0.5 + 0.5;
+  if (fuv.x < 0.0 || fuv.x > 1.0 || fuv.y < 0.0 || fuv.y > 1.0) return float4(0.0, 0.0, 0.0, 1.0);
+  // Subtle wide-angle lens CA
+  float2 ca = p * (0.002 * s);
+  float3 c;
+  c.r = tex2Dlod(src, float4(saturate(fuv + ca), 0.0, 0.0)).r;
+  c.g = tex2Dlod(src, float4(fuv, 0.0, 0.0)).g;
+  c.b = tex2Dlod(src, float4(saturate(fuv - ca), 0.0, 0.0)).b;
+  // Crisp circular fisheye lens hood / barrel frame darkening the outer corners
+  float r_lens = length(float2(p.x * 0.90, p.y));
+  float outer = 1.25 - 0.18 * s;
+  float inner = outer - 0.075;
+  float frame = smoothstep(outer, inner, r_lens);
+  c *= frame * saturate(1.0 - dot(p, p) * (0.15 * s));
+  float n = frac(52.9829189 * frac(dot(vp, float2(0.06711056, 0.00583715))));
+  return float4(saturate(c + (n - 0.5) * p1.x), 1.0);
+}
+)";
+
+// Visual Filter: Radial Spectral Chromatic Aberration (7-tap lens dispersion: sharp centre, smooth prismatic edges).
+// c0 = (strength, 0, 0, 0), c1 = (dither_step, 0, 0, 0).
+const char kChromaticPs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p0.x;
+  float2 p = uv - 0.5;
+  float r2 = dot(p, p);
+  // Radial lens dispersion vector: zero at centre, grows smoothly toward screen corners
+  float2 disp = p * (0.012 + 0.045 * s) * (0.35 + 1.8 * r2);
+  // 7-tap spectral weighting (smooth prismatic fringes instead of hard RGB ghosting)
+  float3 acc = 0;
+  float3 wsum = 0;
+  float3 w;
+  w = float3(1.00, 0.05, 0.00); acc += tex2Dlod(src, float4(uv + disp *  1.00, 0.0, 0.0)).rgb * w; wsum += w;
+  w = float3(0.85, 0.45, 0.00); acc += tex2Dlod(src, float4(uv + disp *  0.66, 0.0, 0.0)).rgb * w; wsum += w;
+  w = float3(0.45, 0.85, 0.05); acc += tex2Dlod(src, float4(uv + disp *  0.33, 0.0, 0.0)).rgb * w; wsum += w;
+  w = float3(0.10, 1.00, 0.10); acc += tex2Dlod(src, float4(uv,               0.0, 0.0)).rgb * w; wsum += w;
+  w = float3(0.05, 0.85, 0.45); acc += tex2Dlod(src, float4(uv - disp *  0.33, 0.0, 0.0)).rgb * w; wsum += w;
+  w = float3(0.00, 0.45, 0.85); acc += tex2Dlod(src, float4(uv - disp *  0.66, 0.0, 0.0)).rgb * w; wsum += w;
+  w = float3(0.00, 0.05, 1.00); acc += tex2Dlod(src, float4(uv - disp *  1.00, 0.0, 0.0)).rgb * w; wsum += w;
+  float3 res = acc / wsum;
+  // Subtle optical corner vignette matching wide-angle lens look
+  res *= saturate(1.0 - r2 * (0.30 * s));
+  float n = frac(52.9829189 * frac(dot(vp, float2(0.06711056, 0.00583715))));
+  return float4(saturate(res + (n - 0.5) * p1.x), 1.0);
+}
+)";
+
+// Visual Filter: Psychedelic / Acid Trip (breathing warp, edge swirl, depth-phased hue drift, prismatic ghosting).
+// c0 = (strength, time_rad, has_depth, 0), c1 = (dither_step, 0, 0, 0).
+const char kPsychedelicPs[] = R"(
+sampler2D src : register(s0);
+sampler2D depth_tex : register(s1);
+float4 p0 : register(c0);
+float4 p1 : register(c1);
+float3 HueShift(float3 col, float ang) {
+  float ca = cos(ang), sa = sin(ang);
+  float3 k = float3(0.57735, 0.57735, 0.57735);
+  return col * ca + cross(k, col) * sa + k * dot(k, col) * (1.0 - ca);
+}
+float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
+  float s = p0.x;
+  float t = p0.y;
+  float2 p = uv - 0.5;
+  float r = length(p);
+  // Breathing FOV pulse + horizon Dutch-angle roll + slow disorienting swirl + intersecting liquid UV waves
+  float breathe = (1.0 - 0.10 * s) + sin(t * 1.4) * (0.045 * s);
+  float tilt = sin(t * 0.75) * (0.15 * s) + sin(t * 1.35) * (0.05 * s);
+  float swirl = tilt + sin(t * 0.9 + r * 3.5) * (0.20 * s) * smoothstep(0.05, 0.65, r);
+  float cs = cos(swirl), sn = sin(swirl);
+  float2 wp = float2(cs * p.x - sn * p.y, sn * p.x + cs * p.y) * breathe;
+  wp.x += sin(uv.y * 9.0 + t * 2.3) * (0.015 * s) + cos(uv.x * 6.0 - t * 1.7) * (0.008 * s);
+  wp.y += cos(uv.x * 8.0 + t * 2.0) * (0.015 * s) + sin(uv.y * 7.0 + t * 1.5) * (0.008 * s);
+  float2 wuv = saturate(wp + 0.5);
+  // Prismatic double-vision ghosts drifting in and out
+  float2 ghost = float2(cos(t * 1.8), sin(t * 1.3)) * (0.006 + 0.018 * s) * (0.3 + r);
+  float3 c;
+  c.r = tex2Dlod(src, float4(saturate(wuv + ghost), 0.0, 0.0)).r;
+  c.g = tex2Dlod(src, float4(wuv, 0.0, 0.0)).g;
+  c.b = tex2Dlod(src, float4(saturate(wuv - ghost), 0.0, 0.0)).b;
+  float3 echo = tex2Dlod(src, float4(saturate(wuv + ghost * 2.0), 0.0, 0.0)).rgb;
+  c = lerp(c, echo, 0.20 * s);
+  // Depth-phased rainbow hue drift rolling from car to horizon
+  float phase = r * 2.5;
+  if (p0.z > 0.5) {
+    float z = -log2(max(1.0 - tex2Dlod(depth_tex, float4(wuv, 0.0, 0.0)).r, 1e-7));
+    phase = z * 0.65 + r * 1.2;
+  }
+  float3 trip = HueShift(c, t * 1.6 + phase * (0.6 + 1.4 * s));
+  float y = dot(trip, float3(0.299, 0.587, 0.114));
+  trip = saturate(lerp(float3(y, y, y), trip, 1.15 + 0.55 * s));
+  float3 res = lerp(c, trip, 0.45 + 0.55 * s);
+  float n = frac(52.9829189 * frac(dot(vp, float2(0.06711056, 0.00583715))));
+  return float4(saturate(res + (n - 0.5) * p1.x), 1.0);
+}
+)";
+
 constexpr DWORD kOptimise3 = 1u << 15;  // D3DXSHADER_OPTIMIZATION_LEVEL3
 
 // --------------------------------------------------------------------------------------------------------- the device side
@@ -506,6 +1542,12 @@ struct Res {
   IDirect3DPixelShader9* taa_ps = nullptr;        // TAA's resolve and its depth copy
   IDirect3DPixelShader9* taa_depth_ps = nullptr;  // (nullptr with taa_mrt: the resolve writes the depth itself)
   IDirect3DPixelShader9* copy_ps = nullptr;       // the history out into the final target's format
+  IDirect3DPixelShader9* kuw_tensor_ps = nullptr;  // Anisotropic Kuwahara: structure tensor, separable blur, filter
+  IDirect3DPixelShader9* kuw_blurx_ps = nullptr;
+  IDirect3DPixelShader9* kuw_blury_ps = nullptr;
+  IDirect3DPixelShader9* kuw_ps = nullptr;
+  IDirect3DPixelShader9* vf_ps = nullptr;         // single-pass Visual Filter (all modes except 4-pass oil_paint)
+  IDirect3DPixelShader9* vf_hud_ps = nullptr;     // optional crisp HUD tint pass at EndScene (matrix)
   bool taa_mrt = false;                           // the resolve writes hist and zlast at once (two render targets)
   D3DFORMAT taa_hist_fmt = D3DFMT_UNKNOWN;        // A16B16G16R16F, or UNKNOWN: the final target's format
   IDirect3DTexture9* area = nullptr;    // managed pool: survives Reset
@@ -519,6 +1561,8 @@ struct Res {
   IDirect3DTexture9* weights = nullptr;
   IDirect3DTexture9* hist[2] = {};   // TAA: the result of this frame and of the last (ping-pong), taa_hist_fmt
   IDirect3DTexture9* zlast[2] = {};  // TAA: the depth of this frame and of the last as -log2(1 - d), R32F
+  IDirect3DTexture9* kuw_t0 = nullptr;  // Anisotropic Kuwahara: half-res tensor / orientation (A16B16G16R16F)
+  IDirect3DTexture9* kuw_t1 = nullptr;
   IDirect3DStateBlock9* sb = nullptr;
 } g_r;
 
@@ -554,6 +1598,8 @@ void ReleaseDefaultPool() {
   SafeRelease(g_r.weights);
   for (auto& t : g_r.hist) SafeRelease(t);
   for (auto& t : g_r.zlast) SafeRelease(t);
+  SafeRelease(g_r.kuw_t0);
+  SafeRelease(g_r.kuw_t1);
   g_taa.valid = false;
   SafeRelease(g_r.sb);
   g_r.w = g_r.h = 0;
@@ -572,6 +1618,12 @@ void ReleaseAll() {
   SafeRelease(g_r.taa_ps);
   SafeRelease(g_r.taa_depth_ps);
   SafeRelease(g_r.copy_ps);
+  SafeRelease(g_r.kuw_tensor_ps);
+  SafeRelease(g_r.kuw_blurx_ps);
+  SafeRelease(g_r.kuw_blury_ps);
+  SafeRelease(g_r.kuw_ps);
+  SafeRelease(g_r.vf_ps);
+  SafeRelease(g_r.vf_hud_ps);
   SafeRelease(g_r.area);
   SafeRelease(g_r.search);
   g_r.failed = false;
@@ -590,10 +1642,11 @@ bool FillTexture(IDirect3DTexture9* t, const unsigned char* src, UINT row_bytes,
 struct Mode {
   int aa = AA_OFF;
   bool sharp = false;
+  int vf = VF_OFF;
   bool ab = false;  // SS_TAA_AB_AT's sharpened variants
   bool mrt = false;
   D3DFORMAT hist_fmt = D3DFMT_UNKNOWN;
-  bool Same(int a, float sh) const { return aa == a && sharp == (sh > 0.0f); }
+  bool Same(int a, float sh, int f) const { return aa == a && sharp == (sh > 0.0f) && vf == f; }
 };
 
 // TAA's history format and whether the resolve writes the depth as a second target: from the device, once per device.
@@ -625,10 +1678,11 @@ void TaaFormats(IDirect3DDevice9* d, Mode* m) {
          : mrt && *mrt == '0' ? "the depth copy is a pass of its own (SS_TAA_MRT=0)" : "the depth copy is a pass of its own (no two render targets of independent bit depths)");
 }
 
-Mode ModeFor(IDirect3DDevice9* d, int aa, float sharpen) {
+Mode ModeFor(IDirect3DDevice9* d, int aa, float sharpen, int vf) {
   Mode m;
   m.aa = aa;
   m.sharp = sharpen > 0.0f;
+  m.vf = vf;
   m.ab = IsTaa(aa) && getenv("SS_TAA_AB_AT");
   if (IsTaa(aa)) TaaFormats(d, &m);
   return m;
@@ -640,8 +1694,8 @@ std::string SmaaSource() { return std::string(kSmaaPrefix) + std::string(g_smaa_
 std::shared_ptr<SsShaderJob> Submit(const Mode& m) {
   auto j = std::make_shared<SsShaderJob>();
   j->tag = "[postfx]";
-  char what[96];
-  snprintf(what, sizeof what, "aa %s, sharpening %s", AaName(m.aa), m.sharp ? "on" : "off");
+  char what[128];
+  snprintf(what, sizeof what, "aa %s, sharpening %s, visual_filter %s", AaName(m.aa), m.sharp ? "on" : "off", VisualFilterName(m.vf));
   j->what = what;
   j->Add(kQuadVs, "main", "vs_3_0", kOptimise3);
   if (m.aa == AA_FXAA) j->Add(kFxaaPs, "main", "ps_3_0", kOptimise3);
@@ -662,6 +1716,48 @@ std::shared_ptr<SsShaderJob> Submit(const Mode& m) {
            "main", "ps_3_0", kOptimise3);
     if (!m.mrt) j->Add(kTaaDepthPs, "main", "ps_3_0", kOptimise3);
     j->Add(kCopyPs, "main", "ps_3_0", kOptimise3);
+  }
+  if (m.vf == VF_COMIC) {
+    j->Add(kComicPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_HALFTONE) {
+    j->Add(kHalftonePs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_SKETCH) {
+    j->Add(kSketchPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_OIL) {
+    j->Add(kKuwaharaTensorPs, "main", "ps_3_0", kOptimise3);
+    j->Add(kKuwaharaBlurXPs, "main", "ps_3_0", kOptimise3);
+    j->Add(kKuwaharaBlurYPs, "main", "ps_3_0", kOptimise3);
+    // O3 optimizes the loop well and is cached to disk in shader-cache\ after the first compile (~0.5 s).
+    j->Add(kKuwaharaPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_NOIR_RED) {
+    j->Add(kNoirRedPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_OLD_FILM) {
+    j->Add(kOldFilmPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_CRT) {
+    j->Add(kCrtPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_VHS) {
+    j->Add(kVhsPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_RETRO) {
+    j->Add(kRetroPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_GAMEBOY) {
+    j->Add(kGameboyPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_MATRIX) {
+    j->Add(kMatrixPs, "main", "ps_3_0", kOptimise3);
+    j->Add(kMatrixHudPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_TRON) {
+    j->Add(kTronPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_SYNTHWAVE) {
+    j->Add(kSynthwavePs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_THERMAL) {
+    j->Add(kThermalPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_NIGHT_VISION) {
+    j->Add(kNightVisionPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_FISHEYE) {
+    j->Add(kFisheyePs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_CHROMATIC) {
+    j->Add(kChromaticPs, "main", "ps_3_0", kOptimise3);
+  } else if (m.vf == VF_PSYCHEDELIC) {
+    j->Add(kPsychedelicPs, "main", "ps_3_0", kOptimise3);
   }
   return ss_shader_submit(j);
 }
@@ -719,6 +1815,16 @@ bool Build(IDirect3DDevice9* d, const Mode& m, SsShaderJob& j) {
     ok = ps(&g_r.taa_ps) && (m.mrt || ps(&g_r.taa_depth_ps)) && ps(&g_r.copy_ps);
     if (!ok) ss_log("[postfx] TAA's shaders could not be made");
   }
+  if (ok && m.vf == VF_OIL) {
+    ok = ps(&g_r.kuw_tensor_ps) && ps(&g_r.kuw_blurx_ps) && ps(&g_r.kuw_blury_ps) && ps(&g_r.kuw_ps);
+    if (!ok) ss_log("[postfx] Anisotropic Kuwahara shaders could not be made");
+  } else if (ok && m.vf == VF_MATRIX) {
+    ok = ps(&g_r.vf_ps) && ps(&g_r.vf_hud_ps);
+    if (!ok) ss_log("[postfx] visual_filter (matrix) shaders could not be made");
+  } else if (ok && m.vf != VF_OFF) {
+    ok = ps(&g_r.vf_ps);
+    if (!ok) ss_log("[postfx] visual_filter (%s) shader could not be made", VisualFilterName(m.vf));
+  }
   if (!ok) {
     SafeRelease(decl);
     return false;
@@ -727,11 +1833,12 @@ bool Build(IDirect3DDevice9* d, const Mode& m, SsShaderJob& j) {
   return true;
 }
 
-// The compile for the mode on screen (g_aa, g_sharpen), and one for a mode the menu asked for (g_next): the mode on
-// screen keeps running until the next one's shaders are done, then the next takes over in one frame.
+// The compile for the mode on screen (g_aa, g_sharpen, g_vf), and one for a mode the menu asked for (g_next): the mode
+// on screen keeps running until the next one's shaders are done, then the next takes over in one frame.
 std::shared_ptr<SsShaderJob> g_job, g_next;
 Mode g_job_mode, g_next_mode;
 float g_next_sharpen = 0.0f;
+float g_next_vf_str = 0.5f;
 uint32_t g_job_frame = 0;  // g_frame_no when g_job was asked for
 
 void Cancel(std::shared_ptr<SsShaderJob>& j) {
@@ -751,15 +1858,17 @@ bool EnsureShaders(IDirect3DDevice9* d) {
     if (g_next) {  // a switch under way: the new mode at once (nothing of the old is on screen any more)
       g_aa = g_next_mode.aa;
       g_sharpen = g_next_sharpen;
+      g_vf = g_next_mode.vf;
+      g_vf_str = g_next_vf_str;
     }
     Cancel(g_job);  // asked for again (TAA's formats are the device's)
     Cancel(g_next);
   }
   if (g_r.failed) return false;
   if (g_r.decl) return true;
-  if (!g_job || !g_job_mode.Same(g_aa, g_sharpen)) {
+  if (!g_job || !g_job_mode.Same(g_aa, g_sharpen, g_vf)) {
     Cancel(g_job);
-    g_job_mode = ModeFor(d, g_aa, g_sharpen);
+    g_job_mode = ModeFor(d, g_aa, g_sharpen, g_vf);
     g_job = Submit(g_job_mode);
     g_job_frame = g_frame_no;
   }
@@ -768,11 +1877,11 @@ bool EnsureShaders(IDirect3DDevice9* d) {
   if (!Build(d, g_job_mode, *g_job)) {
     ReleaseAll();
     g_r.failed = true;
-    ss_log("[postfx] anti-aliasing and sharpening stay off");
+    ss_log("[postfx] anti-aliasing, sharpening and visual filter stay off");
     return false;
   }
-  ss_log("[postfx] shaders ready for aa %s, sharpen %.2f: the passes run from frame %u (asked for at frame %u, %lu ms ago; "
-         "objects made in %lu ms on the render thread)", AaName(g_aa), g_sharpen, g_frame_no, g_job_frame,
+  ss_log("[postfx] shaders ready for aa %s, sharpen %.2f, visual_filter %s (%.2f): the passes run from frame %u (asked for at frame %u, %lu ms ago; "
+         "objects made in %lu ms on the render thread)", AaName(g_aa), g_sharpen, VisualFilterName(g_vf), g_vf_str, g_frame_no, g_job_frame,
          static_cast<unsigned long>(GetTickCount() - g_job->submitted), static_cast<unsigned long>(GetTickCount() - t0));
   return true;
 }
@@ -784,22 +1893,30 @@ void TakeChange(IDirect3DDevice9* d) {
   if (InterlockedExchange(&g_want_changed, 0)) {
     const int aa = static_cast<int>(g_want_aa);
     const float sh = g_want_sharpen;
-    ss_log("[postfx] from the settings menu: aa %s, sharpen %.2f (frame %u)", AaName(aa), sh, g_frame_no);
-    if (g_next_mode.Same(aa, sh) && g_next) {
+    const int vf = static_cast<int>(g_want_vf);
+    const float vfs = g_want_vf_str;
+    ss_log("[postfx] from the settings menu: aa %s, sharpen %.2f, visual_filter %s (%.2f) (frame %u)",
+           AaName(aa), sh, VisualFilterName(vf), vfs, g_frame_no);
+    if (g_next_mode.Same(aa, sh, vf) && g_next) {
       g_next_sharpen = sh;  // the switch under way already makes these passes
+      g_next_vf_str = vfs;
     } else {
       Cancel(g_next);
-      if ((aa == g_aa && (sh > 0.0f) == (g_sharpen > 0.0f)) || (aa == AA_OFF && sh <= 0.0f) || !g_r.decl || g_r.failed) {
-        if (aa != g_aa || (sh > 0.0f) != (g_sharpen > 0.0f)) ReleaseAll();
+      const bool same_passes = aa == g_aa && (sh > 0.0f) == (g_sharpen > 0.0f) && vf == g_vf;
+      if (same_passes || (aa == AA_OFF && sh <= 0.0f && vf == VF_OFF) || !g_r.decl || g_r.failed) {
+        if (!same_passes) ReleaseAll();
         g_aa = aa;
         g_sharpen = sh;
+        g_vf = vf;
+        g_vf_str = vfs;
       } else {
-        g_next_mode = ModeFor(d, aa, sh);
+        g_next_mode = ModeFor(d, aa, sh, vf);
         g_next_sharpen = sh;
+        g_next_vf_str = vfs;
         g_next = Submit(g_next_mode);
         g_job_frame = g_frame_no;
-        ss_log("[postfx] aa %s, sharpen %.2f compiles on the worker; aa %s, sharpen %.2f stays on screen until then", AaName(aa), sh,
-               AaName(g_aa), g_sharpen);
+        ss_log("[postfx] aa %s, sharpen %.2f, visual_filter %s compiles on the worker; aa %s, sharpen %.2f, visual_filter %s stays on screen until then",
+               AaName(aa), sh, VisualFilterName(vf), AaName(g_aa), g_sharpen, VisualFilterName(g_vf));
       }
     }
   }
@@ -811,6 +1928,8 @@ void TakeChange(IDirect3DDevice9* d) {
     g_next.reset();
     g_aa = g_job_mode.aa;
     g_sharpen = g_next_sharpen;
+    g_vf = g_job_mode.vf;
+    g_vf_str = g_next_vf_str;
   }
 }
 
@@ -818,13 +1937,29 @@ bool MakeTarget(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT f, IDirect3DTextu
   return SUCCEEDED(d->CreateTexture(w, h, 1, D3DUSAGE_RENDERTARGET, f, D3DPOOL_DEFAULT, out, nullptr));
 }
 
+// Filters that run on the 3D scene before the 3D car HUD and Scaleform UI (matrix runs glyphs here, then tints HUD at EndScene).
+inline bool FilterUnderHud(int vf) {
+  return vf == VF_COMIC || vf == VF_HALFTONE || vf == VF_SKETCH || vf == VF_OIL ||
+         vf == VF_CRT || vf == VF_VHS || vf == VF_MATRIX || vf == VF_FISHEYE;
+}
+
+// Filters that style the HUD along with the 3D scene (run at EndScene, still under the F1 settings overlay).
+inline bool FilterOverHud(int vf) {
+  return vf == VF_NOIR_RED || vf == VF_OLD_FILM || vf == VF_RETRO || vf == VF_GAMEBOY ||
+         vf == VF_MATRIX || vf == VF_TRON || vf == VF_SYNTHWAVE || vf == VF_THERMAL ||
+         vf == VF_NIGHT_VISION || vf == VF_CHROMATIC || vf == VF_PSYCHEDELIC;
+}
+
 // The size-dependent targets: made at the final target's size and format, again when that changes.
 bool EnsureTargets(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT f) {
   if (g_r.copy && g_r.w == w && g_r.h == h && g_r.fmt == f) return true;
   ReleaseDefaultPool();
-  // TAA's sharpening reads the history itself: no intermediate. taa_high: SMAA's result, which the resolve reads.
-  const bool two = g_aa == AA_TAA_HIGH || (g_aa != AA_OFF && g_aa != AA_TAA && g_sharpen > 0.0f);
+  // TAA's sharpening/filter reads the history itself; taa_high: SMAA's result, which the resolve reads.
+  const bool vf_under = FilterUnderHud(g_vf);
+  const bool two = g_aa == AA_TAA_HIGH || (g_aa != AA_OFF && g_aa != AA_TAA && (g_sharpen > 0.0f || vf_under)) ||
+                   (vf_under && g_sharpen > 0.0f);
   const bool smaa = g_aa == AA_SMAA || g_aa == AA_TAA_HIGH;
+  const bool oil = g_vf == VF_OIL;
   const D3DFORMAT hf = g_r.taa_hist_fmt != D3DFMT_UNKNOWN ? g_r.taa_hist_fmt : f;
   bool ok = MakeTarget(d, w, h, f, &g_r.copy) && (!two || MakeTarget(d, w, h, f, &g_r.mid)) &&
             (!smaa || (MakeTarget(d, w, h, D3DFMT_A8R8G8B8, &g_r.edges) && MakeTarget(d, w, h, D3DFMT_A8R8G8B8, &g_r.weights))) &&
@@ -837,6 +1972,20 @@ bool EnsureTargets(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT f) {
     if (said++ < 3) ss_log("[postfx] the targets could not be made at %ux%u (format %d); this frame is left as it is", w, h, f);
     return false;
   }
+  // Anisotropic Kuwahara uses half-res FP16 targets for the blurred structure tensor, then full-res 9x9 Kuwahara.
+  if (oil) {
+    const UINT kw = w > 1 ? (w + 1) / 2 : 1, kh = h > 1 ? (h + 1) / 2 : 1;
+    if (!MakeTarget(d, kw, kh, D3DFMT_A16B16G16R16F, &g_r.kuw_t0) ||
+        !MakeTarget(d, kw, kh, D3DFMT_A16B16G16R16F, &g_r.kuw_t1)) {
+      SafeRelease(g_r.kuw_t0);
+      SafeRelease(g_r.kuw_t1);
+      static bool said_oil = false;
+      if (!said_oil) {
+        said_oil = true;
+        ss_log("[postfx] oil_paint needs A16B16G16R16F render targets; skipped on this device (AA and sharpening stay on)");
+      }
+    }
+  }
   g_r.w = w;
   g_r.h = h;
   g_r.fmt = f;
@@ -848,14 +1997,19 @@ struct Vertex {
   float x, y, z, w, u, v;
 };
 
-// One full-screen pass into `target`; the quad is moved by half a pixel so that texel centres meet pixel centres.
-void Pass(IDirect3DDevice9* d, IDirect3DSurface9* target, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps) {
+// One full-screen pass into `target` of size tw x th; half-texel shift aligns texel centres with pixel centres.
+void PassSized(IDirect3DDevice9* d, IDirect3DSurface9* target, UINT tw, UINT th, IDirect3DVertexShader9* vs,
+               IDirect3DPixelShader9* ps) {
   d->SetRenderTarget(0, target);  // also sets the viewport to the whole target
   d->SetVertexShader(vs);
   d->SetPixelShader(ps);
-  const float dx = -1.0f / g_r.w, dy = 1.0f / g_r.h;
+  const float dx = -1.0f / tw, dy = 1.0f / th;
   const Vertex q[4] = {{-1 + dx, 1 + dy, 0, 1, 0, 0}, {1 + dx, 1 + dy, 0, 1, 1, 0}, {-1 + dx, -1 + dy, 0, 1, 0, 1}, {1 + dx, -1 + dy, 0, 1, 1, 1}};
   d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, q, sizeof(Vertex));
+}
+
+void Pass(IDirect3DDevice9* d, IDirect3DSurface9* target, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps) {
+  PassSized(d, target, g_r.w, g_r.h, vs, ps);
 }
 
 void Sampler(IDirect3DDevice9* d, DWORD s, IDirect3DBaseTexture9* t, bool linear) {
@@ -1624,22 +2778,211 @@ bool Apply(IDirect3DDevice9* d, IDirect3DSurface9* f) {
   return ok;
 }
 
-// The passes over the final target `f`: copy it, then FXAA or SMAA and/or sharpening, the result back into `f`.
+// Runs the active Visual Filter pass(es) from `cur_tex` into `vf_out`.
+void RunVisualFilter(IDirect3DDevice9* d, IDirect3DTexture9* cur_tex, IDirect3DSurface9* vf_out, IDirect3DTexture9* depth,
+                     IDirect3DSurface9* kuw0, IDirect3DSurface9* kuw1, float dith) {
+  const float texel[4] = {1.0f / g_r.w, 1.0f / g_r.h, g_sharpen, 0.0f};
+  float res_scale = float(g_r.h) / 1080.0f;
+  if (res_scale < 0.4f) res_scale = 0.4f;
+  if (res_scale > 4.0f) res_scale = 4.0f;
+  const float s = g_vf_str;
+  if (g_vf == VF_COMIC) {
+    const float oscale = (0.75f + 0.75f * s) * res_scale;
+    const float p0[4] = {texel[0] * oscale, texel[1] * oscale, s, depth ? 1.0f : 0.0f};
+    const float p1[4] = {dith, 0.0f, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    d->SetPixelShaderConstantF(1, p1, 1);
+    Sampler(d, 0, cur_tex, true);
+    if (depth) Sampler(d, 1, depth, false);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+    if (depth) Sampler(d, 1, nullptr, false);
+  } else if (g_vf == VF_HALFTONE) {
+    const float p0[4] = {float(g_r.w), float(g_r.h), s, res_scale};
+    const float p1[4] = {dith, 0.0f, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    d->SetPixelShaderConstantF(1, p1, 1);
+    Sampler(d, 0, cur_tex, true);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+  } else if (g_vf == VF_SKETCH) {
+    const float oscale = (0.75f + 0.65f * s) * res_scale;
+    const float p0[4] = {texel[0] * oscale, texel[1] * oscale, s, depth ? 1.0f : 0.0f};
+    const float p1[4] = {dith, res_scale, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    d->SetPixelShaderConstantF(1, p1, 1);
+    Sampler(d, 0, cur_tex, true);
+    if (depth) Sampler(d, 1, depth, false);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+    if (depth) Sampler(d, 1, nullptr, false);
+  } else if (g_vf == VF_OIL) {
+    // Half-res structure tensor (3 passes) + full-res 9x9 Kuwahara with the original dense step (no distant aliasing,
+    // crisp 1-px stroke boundaries, ~1.7-2x lighter than 11x11).
+    const UINT kw = g_r.w > 1 ? (g_r.w + 1) / 2 : 1, kh = g_r.h > 1 ? (g_r.h + 1) / 2 : 1;
+    const float step = (0.88f + 1.24f * s) * res_scale;
+    const float blur_scale = (1.3f + 2.0f * s) * res_scale;
+    const float aniso_gain = 1.25f + 1.05f * s;
+    const float eps_scaled = 0.06f * (1.0f - s) + 0.015f * s;
+    const float t_step[4] = {texel[0] * res_scale, texel[1] * res_scale, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, t_step, 1);
+    Sampler(d, 0, cur_tex, true);
+    PassSized(d, kuw0, kw, kh, g_r.quad_vs, g_r.kuw_tensor_ps);
+    const float bx[4] = {texel[0] * blur_scale, 0.0f, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, bx, 1);
+    Sampler(d, 0, g_r.kuw_t0, true);
+    PassSized(d, kuw1, kw, kh, g_r.quad_vs, g_r.kuw_blurx_ps);
+    const float by[4] = {0.0f, texel[1] * blur_scale, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, by, 1);
+    Sampler(d, 0, g_r.kuw_t1, true);
+    PassSized(d, kuw0, kw, kh, g_r.quad_vs, g_r.kuw_blury_ps);
+    const float kp0[4] = {texel[0] * step, texel[1] * step, aniso_gain, eps_scaled};
+    const float kp1[4] = {dith, depth ? 1.0f : 0.0f, s, res_scale};
+    d->SetPixelShaderConstantF(0, kp0, 1);
+    d->SetPixelShaderConstantF(1, kp1, 1);
+    Sampler(d, 0, cur_tex, true);
+    Sampler(d, 1, g_r.kuw_t0, true);
+    if (depth) Sampler(d, 2, depth, false);
+    Pass(d, vf_out, g_r.quad_vs, g_r.kuw_ps);
+    Sampler(d, 1, nullptr, false);
+    if (depth) Sampler(d, 2, nullptr, false);
+  } else if (g_vf == VF_NOIR_RED) {
+    const float p0[4] = {s, 0.0f, 0.0f, 0.0f};
+    const float p1[4] = {dith, 0.0f, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    d->SetPixelShaderConstantF(1, p1, 1);
+    Sampler(d, 0, cur_tex, false);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+  } else if (g_vf == VF_OLD_FILM) {
+    // 48 ticks/s -> 24 Hz weave/flicker/dust, ~7.2 Hz scratches, 48 Hz grain regardless of 30/60/120 FPS.
+    const float t48 = std::floor(float((GetTickCount() - g_t0) % 600000u) * 0.048f);
+    const float p0[4] = {s, t48, res_scale, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    Sampler(d, 0, cur_tex, true);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+  } else if (g_vf == VF_CRT) {
+    const float t30 = std::floor(float((GetTickCount() - g_t0) % 600000u) * 0.03f);
+    const float p0[4] = {float(g_r.w), float(g_r.h), s, res_scale};
+    const float p1[4] = {dith, t30, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    d->SetPixelShaderConstantF(1, p1, 1);
+    Sampler(d, 0, cur_tex, true);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+  } else if (g_vf == VF_VHS) {
+    // 625 s * 60 ticks/s * 0.0020 = 75.0 exact rolls (~8.3 s/pass) so the tracking band wraps seamlessly regardless of FPS.
+    const float t60 = float((GetTickCount() - g_t0) % 625000u) * 0.06f;
+    const float p0[4] = {texel[0], texel[1], s, t60};
+    const float p1[4] = {dith, res_scale, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    d->SetPixelShaderConstantF(1, p1, 1);
+    Sampler(d, 0, cur_tex, true);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+  } else if (g_vf == VF_RETRO) {
+    const float p0[4] = {float(g_r.w), float(g_r.h), s, res_scale};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    Sampler(d, 0, cur_tex, false);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+  } else if (g_vf == VF_GAMEBOY) {
+    const float p0[4] = {float(g_r.w), float(g_r.h), s, res_scale};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    Sampler(d, 0, cur_tex, false);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+  } else if (g_vf == VF_MATRIX) {
+    const float time_sec = float((GetTickCount() - g_t0) % 600000u) * 0.001f;
+    const float p0[4] = {float(g_r.w), float(g_r.h), s, res_scale};
+    const float p1[4] = {time_sec, 0.0f, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    d->SetPixelShaderConstantF(1, p1, 1);
+    Sampler(d, 0, cur_tex, false);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+  } else if (g_vf == VF_TRON) {
+    const float oscale = (0.75f + 0.65f * s) * res_scale;
+    const float p0[4] = {texel[0] * oscale, texel[1] * oscale, s, depth ? 1.0f : 0.0f};
+    const float p1[4] = {dith, 0.0f, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    d->SetPixelShaderConstantF(1, p1, 1);
+    Sampler(d, 0, cur_tex, true);
+    if (depth) Sampler(d, 1, depth, false);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+    if (depth) Sampler(d, 1, nullptr, false);
+  } else if (g_vf == VF_SYNTHWAVE) {
+    const float p0[4] = {texel[0], texel[1], s, res_scale};
+    const float p1[4] = {dith, 0.0f, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    d->SetPixelShaderConstantF(1, p1, 1);
+    Sampler(d, 0, cur_tex, true);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+  } else if (g_vf == VF_THERMAL) {
+    const float t30 = std::floor(float((GetTickCount() - g_t0) % 600000u) * 0.03f);
+    const float p0[4] = {s, depth ? 1.0f : 0.0f, t30, res_scale};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    Sampler(d, 0, cur_tex, false);
+    if (depth) Sampler(d, 1, depth, false);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+    if (depth) Sampler(d, 1, nullptr, false);
+  } else if (g_vf == VF_NIGHT_VISION) {
+    const float aspect = float(g_r.w) / float(g_r.h ? g_r.h : 1);
+    const float t30 = std::floor(float((GetTickCount() - g_t0) % 600000u) * 0.03f);
+    const float p0[4] = {s, t30, aspect, res_scale};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    Sampler(d, 0, cur_tex, false);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+  } else if (g_vf == VF_FISHEYE) {
+    const float aspect = float(g_r.w) / float(g_r.h ? g_r.h : 1);
+    const float p0[4] = {s, aspect, 0.0f, 0.0f};
+    const float p1[4] = {dith, 0.0f, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    d->SetPixelShaderConstantF(1, p1, 1);
+    Sampler(d, 0, cur_tex, true);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+  } else if (g_vf == VF_CHROMATIC) {
+    const float p0[4] = {s, 0.0f, 0.0f, 0.0f};
+    const float p1[4] = {dith, 0.0f, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    d->SetPixelShaderConstantF(1, p1, 1);
+    Sampler(d, 0, cur_tex, true);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+  } else if (g_vf == VF_PSYCHEDELIC) {
+    const float time_rad = float((GetTickCount() - g_t0) % 628318u) * 0.001f;
+    const float p0[4] = {s, time_rad, depth ? 1.0f : 0.0f, 0.0f};
+    const float p1[4] = {dith, 0.0f, 0.0f, 0.0f};
+    d->SetPixelShaderConstantF(0, p0, 1);
+    d->SetPixelShaderConstantF(1, p1, 1);
+    Sampler(d, 0, cur_tex, true);
+    if (depth) Sampler(d, 1, depth, false);
+    Pass(d, vf_out, g_r.quad_vs, g_r.vf_ps);
+    if (depth) Sampler(d, 1, nullptr, false);
+  }
+}
+
+// The passes over the final target `f`: copy it, then FXAA or SMAA, under-HUD visual filter, and/or sharpening into `f`.
 bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
   TakeChange(d);
-  if (g_aa == AA_OFF && g_sharpen <= 0.0f) return false;  // both turned off in the menu: the hooks pass the frame on
+  const bool vf_under = FilterUnderHud(g_vf);
+  if (g_aa == AA_OFF && g_sharpen <= 0.0f && !vf_under) return false;  // nothing to run before HUD
   D3DSURFACE_DESC desc;
   if (FAILED(f->GetDesc(&desc)) || desc.MultiSampleType != D3DMULTISAMPLE_NONE || !(desc.Usage & D3DUSAGE_RENDERTARGET)) return false;
   if (!EnsureShaders(d) || !EnsureTargets(d, desc.Width, desc.Height, desc.Format)) return false;
   if (!g_t0) g_t0 = GetTickCount();
   PredOffDue();
 
-  IDirect3DSurface9 *copy = nullptr, *mid = nullptr, *edges = nullptr, *weights = nullptr;
+  IDirect3DSurface9 *copy = nullptr, *mid = nullptr, *edges = nullptr, *weights = nullptr, *kuw0 = nullptr, *kuw1 = nullptr;
   g_r.copy->GetSurfaceLevel(0, &copy);
   if (g_r.mid) g_r.mid->GetSurfaceLevel(0, &mid);
   if (g_r.edges) g_r.edges->GetSurfaceLevel(0, &edges);
   if (g_r.weights) g_r.weights->GetSurfaceLevel(0, &weights);
-  bool ok = copy && (!g_r.mid || mid) && (!g_r.edges || edges) && (!g_r.weights || weights);
+  if (g_r.kuw_t0) g_r.kuw_t0->GetSurfaceLevel(0, &kuw0);
+  if (g_r.kuw_t1) g_r.kuw_t1->GetSurfaceLevel(0, &kuw1);
+  bool ok = copy && (!g_r.mid || mid) && (!g_r.edges || edges) && (!g_r.weights || weights) &&
+            (!g_r.kuw_t0 || kuw0) && (!g_r.kuw_t1 || kuw1);
+
+  const bool vf_run = vf_under && (g_vf != VF_OIL || (kuw0 && kuw1));
+  if (g_aa == AA_OFF && g_sharpen <= 0.0f && !vf_run) {
+    SafeRelease(copy);
+    SafeRelease(mid);
+    SafeRelease(edges);
+    SafeRelease(weights);
+    SafeRelease(kuw0);
+    SafeRelease(kuw1);
+    return false;
+  }
 
   // What a state block does not hold: the render targets and the depth surface.
   IDirect3DSurface9* rt[4] = {};
@@ -1672,6 +3015,8 @@ bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
     } else if (g_aa == AA_SMAA) {
       SayPred(0, g_pred ? "colour only (the predicated pass is not there)" : "colour only (smaa_predication = false)");
     }
+    if (!depth && vf_under && (g_vf == VF_OIL || g_vf == VF_COMIC || g_vf == VF_SKETCH))
+      depth = DepthFor(ds, g_r.w, g_r.h);
     if (timed) GpuStamp(d, 0);
     ok = SUCCEEDED(d->StretchRect(f, nullptr, copy, nullptr, D3DTEXF_NONE));
   }
@@ -1697,9 +3042,10 @@ bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
 
     const float texel[4] = {1.0f / g_r.w, 1.0f / g_r.h, g_sharpen, 0.0f};
     const float metrics[4] = {1.0f / g_r.w, 1.0f / g_r.h, float(g_r.w), float(g_r.h)};
-    IDirect3DSurface9* aa_out = g_sharpen > 0.0f ? mid : f;  // the AA result, sharpened after when asked
+    const bool after_aa = vf_run || g_sharpen > 0.0f;
+    IDirect3DSurface9* aa_out = after_aa ? mid : f;  // the AA result, filtered/sharpened after when asked
     bool aa_done = g_aa != AA_OFF;  // false: the AA wrote nothing (TAA could not resolve this frame)
-    IDirect3DTexture9* aa_tex = nullptr;  // TAA: its result (the history), which the sharpening reads
+    IDirect3DTexture9* aa_tex = nullptr;  // TAA: its result (the history), which later passes read
     // SMAA 1x of g_r.copy into `to` (z: the depth for the predicated edge pass, or nullptr).
     auto smaa = [&](IDirect3DTexture9* z, IDirect3DSurface9* to, bool stamp) {
       d->SetVertexShaderConstantF(0, metrics, 1);
@@ -1752,18 +3098,25 @@ bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
         ss_testshot_surface(d, edges, name);
       }
     } else if (g_aa == AA_TAA) {
-      aa_done = TaaResolve(d, g_r.copy, depth, g_sharpen > 0.0f ? nullptr : f, timed, &aa_tex);
+      aa_done = TaaResolve(d, g_r.copy, depth, after_aa ? nullptr : f, timed, &aa_tex);
     } else if (g_aa == AA_TAA_HIGH) {
       // SMAA 1x of the jittered picture into the intermediate, which the resolve then takes as the current picture.
       // (No depth: no resolve either; the picture is left as it is, as with taa.)
       if (depth) smaa(g_pred && g_r.smaa_pred_ps ? depth : nullptr, mid, false);
-      aa_done = TaaResolve(d, g_r.mid, depth, g_sharpen > 0.0f ? nullptr : f, timed, &aa_tex);
+      aa_done = TaaResolve(d, g_r.mid, depth, after_aa ? nullptr : f, timed, &aa_tex);
+    }
+    IDirect3DTexture9* cur_tex = !aa_done ? g_r.copy : aa_tex ? aa_tex : g_r.mid;
+    if (vf_run) {
+      IDirect3DSurface9* vf_out = g_sharpen <= 0.0f ? f : (cur_tex == g_r.mid ? copy : mid);
+      const float dith = g_sharpen <= 0.0f ? DitherStep(f) : 0.0f;
+      RunVisualFilter(d, cur_tex, vf_out, depth, kuw0, kuw1, dith);
+      if (g_sharpen > 0.0f) cur_tex = (vf_out == copy) ? g_r.copy : g_r.mid;
     }
     if (g_sharpen > 0.0f) {
       d->SetPixelShaderConstantF(0, texel, 1);
       const float dith[4] = {DitherStep(f), 0.0f, 0.0f, 0.0f};
       d->SetPixelShaderConstantF(1, dith, 1);
-      Sampler(d, 0, !aa_done ? g_r.copy : aa_tex ? aa_tex : g_r.mid, true);
+      Sampler(d, 0, cur_tex, true);
       Pass(d, f, g_r.quad_vs, g_r.cas_ps);
     }
     if (timed) {
@@ -1789,6 +3142,84 @@ bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
   SafeRelease(mid);
   SafeRelease(edges);
   SafeRelease(weights);
+  SafeRelease(kuw0);
+  SafeRelease(kuw1);
+  SafeRelease(depth);
+  return ok;
+}
+
+// Over-HUD Visual Filter pass at EndScene (after the game's 3D car HUD and Scaleform UI, still under the F1 overlay).
+bool ApplyFilterOverHud(IDirect3DDevice9* d, IDirect3DSurface9* f) {
+  TakeChange(d);
+  if (g_vf == VF_OFF || !FilterOverHud(g_vf)) return false;
+  D3DSURFACE_DESC desc;
+  if (FAILED(f->GetDesc(&desc)) || desc.MultiSampleType != D3DMULTISAMPLE_NONE || !(desc.Usage & D3DUSAGE_RENDERTARGET)) return false;
+  if (!EnsureShaders(d) || !EnsureTargets(d, desc.Width, desc.Height, desc.Format)) return false;
+  if (!g_t0) g_t0 = GetTickCount();
+
+  IDirect3DSurface9* copy = nullptr;
+  g_r.copy->GetSurfaceLevel(0, &copy);
+  bool ok = copy != nullptr;
+  IDirect3DSurface9* rt[4] = {};
+  IDirect3DSurface9* ds = nullptr;
+  static DWORD nrt = 0;
+  if (!nrt) {
+    D3DCAPS9 caps;
+    nrt = SUCCEEDED(d->GetDeviceCaps(&caps)) ? caps.NumSimultaneousRTs : 1;
+    if (nrt > 4) nrt = 4;
+    if (nrt < 1) nrt = 1;
+  }
+  bool captured = false;
+  IDirect3DTexture9* depth = nullptr;
+  ++ss_own_drawing;
+  if (ok) {
+    captured = SUCCEEDED(g_r.sb->Capture());
+    ok = captured;
+  }
+  if (ok) {
+    for (DWORD i = 0; i < nrt; ++i) d->GetRenderTarget(i, &rt[i]);
+    d->GetDepthStencilSurface(&ds);
+    if (g_vf == VF_THERMAL || g_vf == VF_PSYCHEDELIC || g_vf == VF_TRON) depth = DepthFor(ds, g_r.w, g_r.h);
+    ok = SUCCEEDED(d->StretchRect(f, nullptr, copy, nullptr, D3DTEXF_NONE));
+  }
+  if (ok) {
+    for (DWORD i = 1; i < nrt; ++i) d->SetRenderTarget(i, nullptr);
+    d->SetDepthStencilSurface(nullptr);
+    for (DWORD s = 0; s < 8; ++s) d->SetTexture(s, nullptr);
+    d->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+    d->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+    d->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+    d->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+    d->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+    d->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+    d->SetRenderState(D3DRS_TWOSIDEDSTENCILMODE, FALSE);
+    d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    d->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
+    d->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+    d->SetRenderState(D3DRS_CLIPPLANEENABLE, 0);
+    d->SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
+    d->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+    d->SetRenderState(D3DRS_FOGENABLE, FALSE);
+    d->SetVertexDeclaration(g_r.decl);
+    if (g_vf == VF_MATRIX && g_r.vf_hud_ps) {
+      const float p0[4] = {g_vf_str, 0.0f, 0.0f, 0.0f};
+      d->SetPixelShaderConstantF(0, p0, 1);
+      Sampler(d, 0, g_r.copy, false);
+      Pass(d, f, g_r.quad_vs, g_r.vf_hud_ps);
+    } else {
+      RunVisualFilter(d, g_r.copy, f, depth, nullptr, nullptr, DitherStep(f));
+    }
+  }
+  if (captured) {
+    if (rt[0]) d->SetRenderTarget(0, rt[0]);
+    for (DWORD i = 1; i < nrt; ++i) d->SetRenderTarget(i, rt[i]);
+    d->SetDepthStencilSurface(ds);
+    g_r.sb->Apply();
+  }
+  --ss_own_drawing;
+  for (auto& s : rt) SafeRelease(s);
+  SafeRelease(ds);
+  SafeRelease(copy);
   SafeRelease(depth);
   return ok;
 }
@@ -1874,6 +3305,7 @@ HRESULT __attribute__((stdcall, force_align_arg_pointer)) EndSceneHook(IDirect3D
     }
     TaaJitterEnd();
     ss_quality_scene_end(d);  // a frame with no split: TAA's jitter and texture LOD bias end with it
+    if (IDirect3DSurface9* f = FinalSurface()) ApplyFilterOverHud(d, f);
     // HDR (hdr.cpp): the scene pass when the frame had no split, then the mask pass on the finished frame.
     if (g_hdr) ss_hdr_frame_end(d, FinalSurface());
     g_frame_done = g_frame_display = false;
@@ -2064,23 +3496,33 @@ void ss_postfx_start() {
   if (!aa.empty() && aa != "off" && g_aa == AA_OFF) ss_log("[postfx] aa = %s is not off, fxaa, smaa or taa: off", aa.c_str());
   const std::string sh = Setting("SS_SHARPEN", "sharpen");
   if (!sh.empty()) g_sharpen = ParseSharpen(sh);
+  const std::string vf = Setting("SS_VISUAL_FILTER", "visual_filter");
+  if (!vf.empty()) {
+    g_vf = ParseVisualFilter(vf);
+    if (vf != "off" && g_vf == VF_OFF) ss_log("[postfx] visual_filter = %s is not a known filter: off", vf.c_str());
+  }
+  const std::string vfs = Setting("SS_VISUAL_FILTER_STRENGTH", "visual_filter_strength");
+  if (!vfs.empty()) g_vf_str = ParseVfStrength(vfs);
   g_want_aa = g_aa;
   g_want_sharpen = g_sharpen;
+  g_want_vf = g_vf;
+  g_want_vf_str = g_vf_str;
   const std::string pr = Setting("SS_SMAA_PREDICATION", "smaa_predication");
   g_pred = !(pr == "false" || pr == "0" || pr == "off" || pr == "no");
   if (const char* j = getenv("SS_TAA_JITTER")) g_taa_jitter = *j != '0';
   const std::string gpu = Setting("SS_HDR_GPU", "hdr_gpu");
   g_gpu = gpu == "1" || gpu == "true" || gpu == "on" || gpu == "yes";
   g_hdr = ss_hdr_wanted();
-  if (g_aa == AA_OFF && g_sharpen <= 0.0f && !g_hdr) return;  // off: nothing is hooked
+  if (g_aa == AA_OFF && g_sharpen <= 0.0f && g_vf == VF_OFF && !g_hdr) return;  // off: nothing is hooked
   if (GetModuleHandleA(nullptr) != reinterpret_cast<HMODULE>(0x400000)) {
     ss_log("[postfx] unexpected image base; anti-aliasing and sharpening stay off");
     return;
   }
   g_start_ms = GetTickCount();
   SwitchesParse();
-  ss_log("[postfx] aa %s, sharpen %.2f, smaa_predication %s%s%s", AaName(g_aa), g_sharpen,
-         g_pred ? "true" : "false", g_hdr ? "; the frame hooks also carry the HDR passes" : "", g_gpu ? "; the passes are timed (hdr_gpu)" : "");
+  ss_log("[postfx] aa %s, sharpen %.2f, visual_filter %s (%.2f), smaa_predication %s%s%s", AaName(g_aa), g_sharpen,
+         VisualFilterName(g_vf), g_vf_str, g_pred ? "true" : "false",
+         g_hdr ? "; the frame hooks also carry the HDR passes" : "", g_gpu ? "; the passes are timed (hdr_gpu)" : "");
   CreateThread(nullptr, 0, Thread, nullptr, 0, nullptr);
 }
 
@@ -2101,6 +3543,29 @@ void ss_postfx_split(void* device, void* final_surface) {
   ss_hdr_scene(d, f);
 }
 
+// picture.cpp: right after the colour grade pass finishes onto the final target, before the game draws the 3D car HUD
+// cards (position/lap/powerplay) and Scaleform UI. Keeps car HUD untouched by under-HUD filters even without HDR hooks.
+// Skipped in split-screen (two views draw GradeHook separately; BeginDisplayHook filters the complete 2-player frame).
+void ss_postfx_after_grade() {
+  if (g_frame_done || !g_hooked_vt) return;
+  const uintptr_t mgr = Rd(kViewMgr);
+  if (mgr && Readable(mgr, 16) && (Rd(mgr + 8) == 1 ? 1u : Rd(mgr)) > 1u) return;
+  IDirect3DDevice9* d = GameDevice();
+  IDirect3DSurface9* f = FinalSurface();
+  IDirect3DSurface9* rt = nullptr;
+  if (!d || !f || FAILED(d->GetRenderTarget(0, &rt)) || !rt) return;
+  if (rt == f) {
+    g_frame_done = true;
+    if (Apply(d, f)) {
+      ++g_n.under_ui;
+      if (!g_n.said_under_ui) ss_log("[postfx] first frame filtered under the 3D car HUD and UI (right after colour grade)");
+      g_n.said_under_ui = true;
+    }
+    if (g_hdr) ss_hdr_scene(d, f);
+  }
+  rt->Release();
+}
+
 // patch.cpp's frame step, right after the game's update (and aspect.cpp's camera fix), before the render: TAA's jitter.
 void ss_postfx_after_update() {
   if (!g_hooked_vt) return;
@@ -2112,12 +3577,14 @@ void ss_postfx_after_update() {
   g_cpu_jitter.Add(CpuNow() - t0);
 }
 
-// The settings menu (menu.cpp): aa and sharpen act at once, but only while the passes' hooks are in (they go in at
-// start when either key was on, never later); otherwise false, and the row says RESTART NEEDED.
+// The settings menu (menu.cpp): aa, sharpen and visual_filter act at once, but only while the passes' hooks are in
+// (they go in at start when any of those keys or HDR was on, never later); otherwise false, and the row says RESTART NEEDED.
 bool ss_postfx_apply(const char* key, const char* value) {
   const bool is_aa = !strcmp(key, "aa");
   const bool is_pred = !strcmp(key, "smaa_predication");
-  if (!is_aa && !is_pred && strcmp(key, "sharpen")) return false;
+  const bool is_vf = !strcmp(key, "visual_filter");
+  const bool is_vfs = !strcmp(key, "visual_filter_strength");
+  if (!is_aa && !is_pred && !is_vf && !is_vfs && strcmp(key, "sharpen")) return false;
   if (!*static_cast<uint32_t* volatile*>(&g_hooked_vt)) return false;
   const std::string v = value ? value : "";
   if (is_pred) {  // only which edge pass runs: taken at the next frame, nothing is made again
@@ -2125,6 +3592,8 @@ bool ss_postfx_apply(const char* key, const char* value) {
     return true;
   }
   if (is_aa) g_want_aa = ParseAa(v);
+  else if (is_vf) g_want_vf = ParseVisualFilter(v);
+  else if (is_vfs) g_want_vf_str = ParseVfStrength(v);
   else g_want_sharpen = ParseSharpen(v);
   InterlockedExchange(&g_want_changed, 1);
   return true;

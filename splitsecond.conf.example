@@ -450,6 +450,12 @@ taa_lod_bias = -0.5
 smaa_predication = true
 # Sharpening of the 3D picture (contrast adaptive): 0 (off), 0.25, 0.5, 0.75 or 1. After the anti-aliasing. (SS_SHARPEN)
 sharpen = 0
+# Stylistic post-processing filter (overlay: GRAPHICS > VISUAL FILTER / FILTER STRENGTH): off, comic, halftone, sketch,
+# oil_paint (heavy, desktop GPUs), noir_red, old_film, crt, vhs, retro, gameboy, matrix, tron, synthwave, thermal,
+# night_vision, fisheye, chromatic, psychedelic. visual_filter_strength: 0.25, 0.5, 0.75 or 1. Changes at once
+# from the menu. (SS_VISUAL_FILTER, SS_VISUAL_FILTER_STRENGTH)
+visual_filter = off
+visual_filter_strength = 0.5
 # The patch's shaders (anti-aliasing, sharpening, HDR) are compiled on a worker thread: a mode picked in the menu
 # takes over once they are ready, the old one stays on screen meanwhile. true: the compiled shaders are also kept in
 # shader-cache\ beside the DLL, so the next start and switch need no compile (delete the folder at any time).

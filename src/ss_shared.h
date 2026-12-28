@@ -98,6 +98,7 @@ void ss_hdr_device_created(void* device, unsigned backbuffer_format);  // ... an
 void ss_hdr_before_reset(void* device);   // from the Reset wraps: the passes' default-pool objects are released
 void ss_hdr_after_reset(void* device);    // from display.cpp, after a Reset that succeeded
 void ss_postfx_split(void* device, void* final_surface);   // postfx.cpp: hdr.cpp found the scene/UI split (earlier than postfx's own)
+void ss_postfx_after_grade();                              // postfx.cpp: picture.cpp's colour grade just finished (before 3D car HUD)
 bool ss_camera_depth(float* a, float* b);  // postfx.cpp: the scene camera's depth = a + b / distance (false: no single perspective camera)
 void ss_hdr_scene(void* device, void* final_surface);      // from postfx.cpp at the scene/UI split: the scene pass
 void ss_hdr_frame_end(void* device, void* final_surface);  // from postfx.cpp at the game's EndScene: the mask pass

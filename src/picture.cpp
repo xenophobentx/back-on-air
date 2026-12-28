@@ -131,9 +131,13 @@ void __attribute__((thiscall, force_align_arg_pointer)) GradeHook(uint8_t* self,
   const bool vig = g_vignette_off != 0, grad = g_gradient_off != 0;
   const uint8_t* state = *reinterpret_cast<uint8_t* const*>(self + 4);
   uint8_t* params = *reinterpret_cast<uint8_t**>(self + 0x14);
+  const bool active = state && state[8] && *reinterpret_cast<const uint32_t*>(self + 0x74);
   // As the pass itself: its block is read only when it is on (+8) and has its target (+0x74).
-  if (!(vig || grad) || !state || !state[8] || !*reinterpret_cast<const uint32_t*>(self + 0x74) || !params)
-    return orig(self, a, b, c, d, e);
+  if (!(vig || grad) || !active || !params) {
+    orig(self, a, b, c, d, e);
+    if (active) ss_postfx_after_grade();
+    return;
+  }
   float* uv = reinterpret_cast<float*>(params + 0x48);
   float* alpha = reinterpret_cast<float*>(params + 0x2C);
   const float u = uv[0], v = uv[1], al = *alpha;
@@ -143,6 +147,7 @@ void __attribute__((thiscall, force_align_arg_pointer)) GradeHook(uint8_t* self,
   uv[0] = u;
   uv[1] = v;
   *alpha = al;
+  ss_postfx_after_grade();
 }
 
 // The slot holds the known pass and the pass starts with the known bytes: pointed at the wrapper.
