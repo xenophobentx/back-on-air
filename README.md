@@ -140,7 +140,8 @@ from the game folder, and remove the launch option.
 
 Open PC SETTINGS with F1, by holding Back / View for about a second, or with Y (Tab on the keyboard) on the game's
 Options screen. Up / down selects a row, left / right changes it, A / Enter starts an action row, B / Esc closes,
-LB / RB or Q / E turn the page. A line under the rows says what the selected row does.
+LB / RB or Q / E turn the page. A line under the rows says what the selected row does. Press F5 at any time to hide
+or show the race HUD (timers, dials, Power Play icons and 3D player tags; pause and race menus stay visible).
 
 Every change goes into `splitsecond.conf` at once. A row marked RESTART takes effect the next time you start the
 game. The pages are DISPLAY, HDR (only on an HDR screen), GRAPHICS, AUDIO, CONTROLLER, GAME and ADVANCED.

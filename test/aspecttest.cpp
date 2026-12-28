@@ -40,6 +40,16 @@ int main() {
   CHECK(!SplitHudName(""), "empty");
   CHECK(!SplitHudName(nullptr), "null");
 
+  CHECK(HideHudName("UI/HUD/Hud.gfx"), "hide Hud.gfx");
+  CHECK(HideHudName("UI/HUD/TimerOverlay.gfx"), "hide TimerOverlay.gfx");
+  CHECK(HideHudName("UI/HUD/DialsPower.gfx"), "hide DialsPower.gfx");
+  CHECK(HideHudName("UI/HUD/DialsInfo.gfx"), "hide DialsInfo.gfx");
+  CHECK(HudCardName("UI/HUD/DialsPower.gfx"), "card DialsPower.gfx");
+  CHECK(HudCardName("UI/HUD/DialsInfo.gfx"), "card DialsInfo.gfx");
+  CHECK(!HudCardName("UI/HUD/Hud.gfx"), "not card Hud.gfx");
+  CHECK(!HideHudName("UI/Pause/Pause.gfx"), "hide Pause.gfx");
+  CHECK(!HideHudName(nullptr), "hide null");
+
   // 2560x1080 split screen, 16:9 stage (1920 wide): each player's 960-pixel half of the stage in the middle of his
   // 1280-pixel screen half.
   {

@@ -34,6 +34,24 @@ inline bool SplitHudName(const char* url) {
   return false;
 }
 
+// Offscreen HUD card movies (rendered into a texture the game puts on a 3D panel behind the car).
+inline bool HudCardName(const char* url) {
+  if (!url) return false;
+  const char* name = url;
+  for (const char* p = url; *p; ++p)
+    if (*p == '/' || *p == '\\') name = p + 1;
+  static const char* const kNames[] = {"dialspower.gfx", "dialsinfo.gfx"};
+  for (const char* n : kNames) {
+    size_t i = 0;
+    while (name[i] && n[i] && (name[i] | 0x20) == n[i]) ++i;
+    if (!name[i] && !n[i]) return true;
+  }
+  return false;
+}
+
+// Race HUD movies hidden by the F5 toggle (aspect.cpp).
+inline bool HideHudName(const char* url) { return SplitHudName(url) || HudCardName(url); }
+
 struct Rect {
   int l, t, w, h;
 };
