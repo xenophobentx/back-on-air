@@ -205,6 +205,10 @@ const KeyInfo kKeys[] = {
     {"shadow_resolution", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SHADOW DETAIL", "Sharper shadows. 4096 is for desktop graphics cards."},
     {"shadow_smoothing", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SHADOW BLENDING",
      "Hides the line in front of the car where sharp shadows turn into soft ones."},
+    {"shadow_filter", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SHADOW FILTER",
+     "Sun shadow sampling: 16/32-tap Vogel IGN keeps soft edges with less noise; Crisp PCF removes noise completely."},
+    {"shadow_softness", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SHADOW SOFTNESS",
+     "How soft the edges of sun shadows are. Softest can show stripes on slopes."},
     {"lod_smoothing", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "POP-IN FADE", "Fades scenery in and out instead of letting it pop."},
     {"opponent_cars", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "OPPONENT CAR DETAIL", "How detailed the other cars are at a distance."},
     {"deband", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SMOOTH GRADIENTS", "Removes the visible steps in dark skies, fog and glow."},
@@ -280,8 +284,6 @@ const KeyInfo kKeys[] = {
     // ADVANCED
     {"smaa_predication", LEVEL_ADVANCED, MENU_PAGE_GRAPHICS, "SMAA: USE DEPTH",
      "SMAA finds edges from depth too: cleaner car and fence edges. Only matters with SMAA. Leave on."},
-    {"shadow_softness", LEVEL_ADVANCED, MENU_PAGE_GRAPHICS, "SHADOW SOFTNESS",
-     "How soft the edges of sun shadows are. Softest can show stripes on slopes."},
     {"slipstream_fix", LEVEL_ADVANCED, MENU_PAGE_GRAPHICS, "SLIPSTREAM EFFECT",
      "The white streaks at the car's front while you draft another car. Missing in the PC release."},
     {"stream_pool", LEVEL_ADVANCED, MENU_PAGE_GRAPHICS, "STREAMING MEMORY",
@@ -450,6 +452,15 @@ void RegisterBuiltins() {
   Register(MenuChoiceRow("shadow_smoothing", "SHADOW BLENDING", MENU_PAGE_GRAPHICS, MENU_LIVE, "high",
                          {{"off", "OFF"}, {"on", "ON"}, {"high", "WIDE"}}, ss_shadowsmooth_apply),
            false);
+  Register(MenuChoiceRow("shadow_filter", "SHADOW FILTER", MENU_PAGE_GRAPHICS, MENU_LIVE, "16",
+                         {{"game", "GAME (8 TAP)"}, {"16", "SOFT (16 TAP)"}, {"32", "ULTRA (32 TAP)"}, {"pcf", "CRISP (PCF)"}},
+                         ss_shadowsmooth_apply),
+           false);
+  // The sun shadow filter's radius (shadowsmooth.cpp, a constant of the same variants): live while that hook is in.
+  Register(MenuChoiceRow("shadow_softness", "SHADOW SOFTNESS", MENU_PAGE_GRAPHICS, MENU_LIVE, "console",
+                         {{"0.75", "SHARPER (0.75X)"}, {"console", "NORMAL (1X)"}, {"1.25", "SOFTER (1.25X)"}, {"1.5", "SOFTEST (1.5X)"}},
+                         ss_shadowsmooth_apply),
+           false);
   // Live only while lodfade.cpp's device hooks are in (on or high at start); else RESTART NEEDED.
   Register(MenuChoiceRow("lod_smoothing", "POP-IN FADE", MENU_PAGE_GRAPHICS, MENU_LIVE, "on",
                          {{"off", "OFF"}, {"on", "ON"}, {"high", "LONG"}}, ss_lodfade_apply),
@@ -462,10 +473,6 @@ void RegisterBuiltins() {
            false);
   // SMAA's edge pass also reads the game's depth (postfx.cpp).
   onoff("smaa_predication", "SMAA: USE DEPTH", MENU_PAGE_ADVANCED, MENU_LIVE, "true", ss_postfx_apply);
-  // The sun shadow filter's radius (shadowsmooth.cpp, a constant of the same variants): live while that hook is in.
-  Register(MenuChoiceRow("shadow_softness", "SHADOW SOFTNESS", MENU_PAGE_ADVANCED, MENU_LIVE, "console",
-                         {{"0.75", "SHARPER"}, {"console", "NORMAL"}, {"1.25", "SOFTER"}, {"1.5", "SOFTEST"}}, ss_shadowsmooth_apply),
-           false);
   // AUDIO (the volume rows come from the mixer, RegisterMixerRows)
   Register(MenuChoiceRow("reverb", "TRACK REVERB", MENU_PAGE_AUDIO, MENU_RESTART, "true",
                          {{"true", "XBOX 360"}, {"false", "PC ORIGINAL"}}, nullptr),

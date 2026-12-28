@@ -213,6 +213,7 @@ then, set `hdr = false` for a normal picture.
 | `shadow_distance` | `console` | How far sun shadows reach: `console`, `1.5`, `2`. |
 | `shadow_resolution` | `console` | Sun shadow detail: `console` (1024), `2048`, `4096` (desktop GPUs). Restart. |
 | `shadow_smoothing` | `high` | Hides the hard line where shadow detail changes: `off`, `on`, `high`. |
+| `shadow_filter` | `16` | Sun shadow filter: `game` (8-tap), `16`, `32` (Vogel + IGN), `pcf` (crisp 3x3–6x6 bilinear PCF). |
 | `shadow_softness` | `console` | Shadow edge width: `0.75`, `console`, `1.25`, `1.5`. |
 | `lod_smoothing` | `on` | Objects fade in instead of popping in: `off`, `on`, `high`. |
 | `deband` | `on` | Removes visible steps in dark skies, fog and glow. |

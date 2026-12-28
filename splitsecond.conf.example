@@ -331,6 +331,13 @@ shadow_resolution = console
 # Default high (a missing key included). (SS_SHADOW_SMOOTHING)
 shadow_smoothing = high
 
+# The sun shadow's sampling filter (this patch's own): game = the game's 8-tap rotated Poisson disk (can show grainy
+# noise on cars without TAA, especially at shadow_resolution = 2048 / 4096); 16 / 32 = 16-tap / 32-tap Vogel disk
+# rotated with per-pixel Interleaved Gradient Noise (keeps the game's soft penumbra with far less grain; 32 is heavier
+# and meant for desktop GPUs); pcf = exact 1-texel bilinear PCF (no noise, sharper edges; shadow_softness selects a
+# 3x3..6x6 grid). Changes at once from the menu while shadowsmooth's hook is in. Default 16. (SS_SHADOW_FILTER)
+shadow_filter = 16
+
 # The sun shadow's filter radius (this patch's own). Every shadow reader takes 8 taps around the pixel in the shadow
 # map, turned by a fixed noise, and counts the lit ones: 9 shades over a penumbra the game sets to 1.56 texels of the
 # near cascade (1.04 and 0.52 of the coarser ones). console = that; 1.25 / 1.5 = a wider, softer edge that hides the

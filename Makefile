@@ -69,3 +69,8 @@ extrastest: build/extrastest
 build/extrastest: test/extrastest.cpp src/extras_core.h
 	mkdir -p build
 	c++ -std=c++17 -O2 -Wall -Wextra -o $@ test/extrastest.cpp
+shadowpcftest: build/shadowpcftest
+	./build/shadowpcftest
+build/shadowpcftest: test/shadowpcftest.cpp src/shadowpcf_core.h
+	mkdir -p build
+	c++ -std=c++17 -O2 -Wall -Wextra -o $@ test/shadowpcftest.cpp

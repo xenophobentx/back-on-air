@@ -677,20 +677,33 @@ gradient noise of the pixel, so over that band the coarser cascade takes a growi
 hand-over, as the port's). Off: nothing is hooked. The menu changes it at once when it was on at start. Log lines
 `[shadow]`. Findings: `docs/lod-shadow.md` section 6.
 
+### Shadow filter (`shadow_filter`; `src/shadowsmooth.cpp`, `src/shadowpcf_core.h`)
+
+`shadow_filter = game | 16 | 32 | pcf` (default `16`; `SS_SHADOW_FILTER`; GRAPHICS row SHADOW FILTER). The game's 14
+`INTZ` sun-shadow readers take 8 point-sampled Poisson taps rotated by a fixed noise texture (`ShadowMap_texRotate`),
+which leaves grainy noise on cars and roads, especially without TAA or with `shadow_resolution = 2048` / `4096`.
+In `MakeVariant`, `16` and `32` replace the 8-tap Poisson block with a 16-tap or 32-tap Vogel disk rotated by
+Interleaved Gradient Noise (preserving the game's soft world-space penumbra with 2x–4x finer grain), while `pcf`
+replaces it with an exact 1-texel `3x3` / `4x4` / `5x5` / `6x6` bilinear PCF (selected by `shadow_softness`) over the
+active `1024*k x 3072*k` atlas from `ss_shadowres_scale()` for zero noise and zero motion shimmer. A8R8G8B8 fallback
+shaders are left untouched.
+
 ### Shadow softness and TAA tap rotation (`shadow_softness`; `src/shadowsmooth.cpp`)
 
-`shadow_softness = 0.75 | console | 1.25 | 1.5` (default console; `SS_SHADOW_SOFTNESS`; ADVANCED row SHADOW SOFTNESS).
+`shadow_softness = 0.75 | console | 1.25 | 1.5` (default console; `SS_SHADOW_SOFTNESS`; GRAPHICS row SHADOW SOFTNESS).
 Every sun-shadow reader takes 8 Poisson taps in the shadow map, turned per pixel by a fixed noise texture
 (`ShadowMap_texRotate`), and counts the lit ones: 9 shades. Their radius is `ShadowMap_FilterScale`, sent by the game as
 1.56 / 1024 x (1, 2/3, 1/3) per cascade. The same variants as shadow smoothing read that constant times a factor (a
-free constant the hook sets at every bind), so the penumbra widens by 1.25 / 1.5 or narrows to 0.75. The game's depth
+free constant the hook sets at every bind), so the penumbra widens by 1.25 / 1.5 or narrows to 0.75 (and with
+`clean_shadows = true`, scales the 4x4 bilinear PCF step live). The game's depth
 bias is not scaled with it: at 1.5 slopes may show stripes and contact shadows thin a little.
 With `aa = taa` / `taa_high` at start the variant also turns the taps' angle by a new amount every frame TAA draws
 jittered (a golden-ratio sequence; one `mad` / `frc` / `mad` before the reader's `sincos`), so over TAA's history a
 pixel sees 8 taps at many angles and the 9 shades blend into a smooth edge at no GPU cost. Frames TAA does not
 jitter, and every frame without TAA, keep the game's fixed angle (a new pattern each frame would shimmer).
-`SS_SHADOW_ROTATE=0` turns the rotation off for a comparison. The hook goes in when shadow smoothing is on, the
-softness is not console, or TAA is on at start; the row then acts at once, else it says RESTART NEEDED. Log lines `[shadow] variant`.
+`SS_SHADOW_ROTATE=0` turns the rotation off for a comparison. The hook goes in when shadow smoothing is on,
+`clean_shadows` is on, the softness is not console, or TAA is on at start; the row then acts at once, else it says
+RESTART NEEDED. Log lines `[shadow] variant`.
 
 ### Debanding (`deband`; `src/deband.cpp`)
 
@@ -868,11 +881,11 @@ Pages and rows (reviewed for players, SSPC-33):
 |---|---|
 | DISPLAY | FRAME RATE (30 / 60 / 120), SCREEN SYNC, WINDOW MODE, RENDERER (Windows, only with the `dxvk` folder), PAUSE IN BACKGROUND, ASPECT RATIO, HUD WIDTH, FIELD OF VIEW, SLOW MOTION |
 | HDR (only where the swap chain can do HDR10) | HDR, CALIBRATE HDR, PEAK BRIGHTNESS, GAME BRIGHTNESS (`hdr_paper_white`), HUD BRIGHTNESS, HIGHLIGHTS, LIGHT SOURCES, DEEPER DARKS |
-| GRAPHICS | ANTI-ALIASING, SHARPENING, TEXTURE FILTERING, DRAW DISTANCE, SHADOW DISTANCE, SHADOW BLENDING (`shadow_smoothing`), POP-IN FADE (`lod_smoothing`), OPPONENT CAR DETAIL, SMOOTH GRADIENTS (`deband`), PRE-COMPILE and PRE-COMPILE ALL TRACKS (`pipeline_warmup`; only under DXVK with the record files) |
+| GRAPHICS | ANTI-ALIASING, SHARPENING, TEXTURE FILTERING, DRAW DISTANCE, SHADOW DISTANCE, SHADOW BLENDING (`shadow_smoothing`), SHADOW FILTER (`shadow_filter`), SHADOW SOFTNESS (`shadow_softness`), POP-IN FADE (`lod_smoothing`), OPPONENT CAR DETAIL, SMOOTH GRADIENTS (`deband`), PRE-COMPILE and PRE-COMPILE ALL TRACKS (`pipeline_warmup`; only under DXVK with the record files) |
 | AUDIO | MASTER, MUSIC, EFFECTS, ENGINES, VOICE, AMBIENCE VOLUME, TRACK REVERB, REVERB AMOUNT, SOUND MIX |
 | CONTROLLER | VIBRATION, VIBRATION STRENGTH, LEFT / RIGHT STICK DEAD ZONE, TRIGGER DEAD ZONE, BUTTON ICONS, CONTROLLERS CONNECTED LATER (`pad_hotplug`) |
 | GAME | SKIP INTRO MOVIES, SKIP PRESS START (`boot_to_menu`), SAVE BACKUPS, ONLINE SIGN-IN and ONLINE NAME (unless `online_server = off`), PC SETTINGS BUTTON IN OPTIONS (`options_prompt`) |
-| ADVANCED | SMAA: USE DEPTH, SHADOW SOFTNESS, SLIPSTREAM EFFECT, 3D SOUND POSITIONS, SURROUND LEVELS FIX, AUTO DUCKING, the twelve group volumes, CONTROLLER LAYER (`pad_support`), OLDER CONTROLLERS AS XBOX, IGNORE CONTROLLER IN BACKGROUND |
+| ADVANCED | SMAA: USE DEPTH, SLIPSTREAM EFFECT, 3D SOUND POSITIONS, SURROUND LEVELS FIX, AUTO DUCKING, the twelve group volumes, CONTROLLER LAYER (`pad_support`), OLDER CONTROLLERS AS XBOX, IGNORE CONTROLLER IN BACKGROUND |
 | DEVELOPER (only with `menu_developer = true`) | FRAME LOG, DISPLAY LOG, AUDIO LOG, LOG BUTTONS, SLOW MOTION AT 60 (`takedown_realtime`), SCRIPTED SEQUENCES, REWIND ABOVE 60, STEERING ABOVE 60, LIGHT SOURCES TEST, and every row whose key is not in the menu's key table |
 
 Words used throughout: PC ORIGINAL = what the Steam release does; XBOX 360 = the console's value. Under the rows a help
@@ -890,8 +903,8 @@ only carries a grey RESTART tag and says RESTART NEEDED once its saved value dif
 act at once only when the part's hook was put in at start, since the menu never adds a hook: `aa` and `sharpen` when
 either was on at start or the HDR hooks are in (`hdr_ready`, the default), `anisotropy` when it was not `game`,
 `pause_on_focus_loss` when it was `false`, `hdr` unless `hdr_ready = false` and `hdr = false` at start,
-`lod_smoothing` and `shadow_smoothing` when they were `on` or `high` at start (`shadow_softness` too, or when it was
-not `console` or `aa` was a TAA mode), and `deband` when it was `on`; otherwise
+`lod_smoothing` and `shadow_smoothing` when they were `on` or `high` at start (`shadow_filter` and `shadow_softness` too, or when `shadow_filter` was not `game`, `shadow_softness` was
+not `console`, or `aa` was a TAA mode), and `deband` when it was `on`; otherwise
 they say RESTART NEEDED too. `frame_pacing` (SCREEN SYNC), `fps`, `aspect`, `hud_width`, `fov`, `window_mode`,
 `draw_distance`, `shadow_distance`, `opponent_cars`, `skip_intro` and the other start-up keys are read at start only.
 Rows come from a registry (`src/menu.h`: `ss_menu_register`) other parts add to; the key table in `src/menu.cpp`

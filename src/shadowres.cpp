@@ -215,3 +215,8 @@ void ss_shadowres_after_reset() {
   g_rt_atlas = g_ds_atlas = false;
   g_bias_applied = false;  // a Reset sets every render state to its default
 }
+
+int ss_shadowres_scale() {
+  Parse();
+  return g_k;
+}

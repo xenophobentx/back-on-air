@@ -142,6 +142,7 @@ void ss_glyphs_present(void* device);     // from patch.cpp's Present hook
 void ss_glyphs_before_reset();            // from display.cpp's Reset wrap: the default-pool textures it holds are let go
 // shadowres.cpp: shadow_resolution (SSPC-50), the sun shadow atlas at 2x / 4x through the device's vtable.
 bool ss_shadowres_wanted();               // display.cpp hooks CreateDevice for it
+int ss_shadowres_scale();                 // sun shadow atlas multiplier: 1 (1024), 2 (2048), or 4 (4096)
 void ss_shadowres_device(void* device);   // from display.cpp's CreateDevice wrap, before the game has the device
 void ss_shadowres_after_reset();          // from display.cpp's Reset wrap, after a Reset that worked
 // pipewarm.cpp: pipeline_warmup (SSPC-35): DXVK's graphics pipelines of a level made at its load screen.
