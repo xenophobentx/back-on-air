@@ -143,7 +143,7 @@ Options screen. Up / down selects a row, left / right changes it, A / Enter star
 LB / RB or Q / E turn the page. A line under the rows says what the selected row does.
 
 Every change goes into `splitsecond.conf` at once. A row marked RESTART takes effect the next time you start the
-game. The pages are DISPLAY, HDR (only on an HDR screen), GRAPHICS, AUDIO, CONTROLLER, GAME and ADVANCED.
+game. The pages are DISPLAY, HDR (only on an HDR screen), GRAPHICS, COLOR, AUDIO, CONTROLLER, GAME and ADVANCED.
 
 ![PC SETTINGS, the DISPLAY page, open during a race](docs/images/settings-display.png)
 
@@ -226,6 +226,24 @@ then, set `hdr = false` for a normal picture.
 | `stream_pool` | `game` | Memory for streamed track detail: `game` (57 MB, as the PC release and the Xbox 360) or `70` (MB). More room means far objects drop to low detail less often. Held back by itself when the game's 512 slots run short. From the next race. |
 | `shader_cache` | `true` | Keeps the patch's compiled shaders in `shader-cache`, so the next start is faster. |
 | `pipeline_warmup` | `auto` | Pre-compile (see below): `auto` / `on`, `off`. |
+
+### Color
+
+Live 3D LUT colour grading (COLOR page of PC SETTINGS). Replaces the game's 1024x32 colour cube before the HUD is drawn, at zero extra render passes.
+
+| Key | Default | What it does |
+|---|---|---|
+| `color_grade` | `game` | Preset: `game` (original per-track filter), `neutral` (removes the yellow/oversaturated filter), `vivid`, `cinematic`, `custom` (unlocks the sliders below), or `lut` (when `color_lut` is set). |
+| `color_exposure` | `0` | Overall exposure (-50 to +50, i.e. ±1 EV) when `color_grade = custom`. |
+| `color_contrast` | `100` | Contrast in percent (50-150) when `color_grade = custom`. |
+| `color_highlights` | `0` | Bright highlights (-50 to +50) when `color_grade = custom`. |
+| `color_shadows` | `0` | Dark shadows (-50 to +50) when `color_grade = custom`. |
+| `color_gamma` | `100` | Midtone brightness in percent (50-150) when `color_grade = custom`. |
+| `color_saturation` | `100` | Overall saturation in percent (50-150) when `color_grade = custom`. |
+| `color_vibrance` | `0` | Smart saturation (-50 to +50, boosts muted tones more than vivid ones) when `color_grade = custom`. |
+| `color_temperature` | `0` | White balance (-50 cooler / less yellow to +50 warmer) when `color_grade = custom`. |
+| `color_tint` | `0` | Green/magenta tint (-50 to +50) when `color_grade = custom`. |
+| `color_lut` | (empty) | Path to a standard `.cube` 3D LUT file (relative to the game folder or absolute). Enables the `LUT FILE` choice. |
 
 ### Audio
 

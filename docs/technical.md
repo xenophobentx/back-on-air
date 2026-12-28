@@ -26,6 +26,8 @@ Before anything is done, the vtables and objects are compared with the known bui
 * `src/audio.cpp` the audio part (below), `src/reverb_presets.h` the authored reverb parameters, `src/mixer.h` the
   mixer's live API (for the overlay).
 * `src/patch.cpp` the takeover, the step, the AI gate, the rings.
+* `src/colorgrade.cpp` / `src/colorgrade_core.h` live 1024x32 3D LUT replacement (`color_cube_color_cube_texture`)
+  with built-in presets, custom sliders and `.cube` file loading (unit test `make colorgradetest`).
 * Install and uninstall: see "Install" below (`fps = 30` or no `splitsecond.conf`: the DLL does nothing).
 * Config: `splitsecond.conf` next to the DLL (`fps = 30|60`; experimental: `120`, `native`, a number up to 240,
   see "Above 60"); the switch `SS_HFR` overrides it.

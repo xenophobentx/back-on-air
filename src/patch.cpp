@@ -3542,6 +3542,7 @@ void ss_patch_start(HMODULE self) {
   ss_lodfade_start();
   ss_shadowsmooth_start();
   ss_deband_start();
+  ss_colorgrade_start();
   ss_slipstream_start();
   ss_picture_start();
   ss_autopilot_start();
