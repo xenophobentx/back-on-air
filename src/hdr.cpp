@@ -179,7 +179,7 @@ void ForgetGameDevice() { g_dev_renderer = 0; }
 IDirect3DDevice9* GameDevice() {
   static const bool exe = GetModuleHandleA(nullptr) == reinterpret_cast<HMODULE>(0x400000);
   if (!exe) return nullptr;
-  const uintptr_t r = Rd(kRenderer);
+  const uintptr_t r = Rd(ss_addr(kRenderer));
   if (!r) return nullptr;
   if (r != g_dev_renderer) {
     if (!Readable(r + 0x578, 4)) return nullptr;
@@ -190,7 +190,7 @@ IDirect3DDevice9* GameDevice() {
 // The surface the frame end (0x50E400) copies to the back buffer: renderer -> frame buffer set -> target -> surface
 // (as postfx.cpp reads it). Compared only.
 IDirect3DSurface9* FinalSurface() {
-  const uintptr_t r = Rd(kRenderer);
+  const uintptr_t r = Rd(ss_addr(kRenderer));
   if (!r || !Readable(r + 4, 4)) return nullptr;
   const uintptr_t set = Rd(r + 4);
   if (!set || !Readable(set + 0x64, 4)) return nullptr;

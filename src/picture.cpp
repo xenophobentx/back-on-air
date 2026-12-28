@@ -78,10 +78,10 @@ bool ParseOff(const std::string& v) { return v == "off" || v == "false" || v == 
 const char* BlurName(int b) { return b == BLUR_GAME ? "game" : b == BLUR_OFF ? "off" : "console"; }
 
 bool Site(uintptr_t site, uintptr_t va) {
-  const uint8_t* p = reinterpret_cast<const uint8_t*>(site);
+  const uint8_t* p = reinterpret_cast<const uint8_t*>(ss_addr(site));
   uint32_t imm;
   memcpy(&imm, p + 1, 4);
-  return p[0] == 0x68 && imm == va;
+  return p[0] == 0x68 && imm == ss_addr(va);
 }
 
 // ------------------------------------------------------------------------------------------- the two passes
@@ -98,7 +98,7 @@ float BlurFactor() {
 }
 
 void __attribute__((thiscall, force_align_arg_pointer)) BlurHook(uint8_t* self, void* a, void* b, void* c, void* d, void* e) {
-  const PassFn orig = reinterpret_cast<PassFn>(kBlurPass);
+  const PassFn orig = reinterpret_cast<PassFn>(ss_addr(kBlurPass));
   const uint8_t* state = *reinterpret_cast<uint8_t* const*>(self + 4);  // the game reads it first, too
   uint8_t* params = *reinterpret_cast<uint8_t**>(self + 0x14);
   const float k = BlurFactor();
@@ -127,7 +127,7 @@ void __attribute__((thiscall, force_align_arg_pointer)) BlurHook(uint8_t* self, 
 }
 
 void __attribute__((thiscall, force_align_arg_pointer)) GradeHook(uint8_t* self, void* a, void* b, void* c, void* d, void* e) {
-  const PassFn orig = reinterpret_cast<PassFn>(kGradePass);
+  const PassFn orig = reinterpret_cast<PassFn>(ss_addr(kGradePass));
   const bool vig = g_vignette_off != 0, grad = g_gradient_off != 0;
   const uint8_t* state = *reinterpret_cast<uint8_t* const*>(self + 4);
   uint8_t* params = *reinterpret_cast<uint8_t**>(self + 0x14);
@@ -146,10 +146,11 @@ void __attribute__((thiscall, force_align_arg_pointer)) GradeHook(uint8_t* self,
 }
 
 // The slot holds the known pass and the pass starts with the known bytes: pointed at the wrapper.
-bool Wrap(uintptr_t slot, uintptr_t pass, const uint8_t* sig, size_t n, void* hook) {
+bool Wrap(uintptr_t slot_en, uintptr_t pass_en, const uint8_t* sig, size_t n, void* hook) {
+  const uintptr_t slot = ss_addr(slot_en), pass = ss_addr(pass_en);
   const uintptr_t mine = reinterpret_cast<uintptr_t>(hook);
   if (Rd(slot) == mine) return true;
-  if (Rd(slot) != pass || memcmp(reinterpret_cast<const void*>(pass), sig, n) != 0) return false;
+  if (Rd(slot) != pass || !ss_sig_match(pass_en, sig, n)) return false;
   uintptr_t prev = 0;
   if (!ss_write_word(reinterpret_cast<void*>(slot), mine, &prev)) return false;
   if (prev != pass) {  // another writer in between: its word goes back
@@ -171,7 +172,7 @@ Held g_shake = {kNoShake, 0, false};
 
 // `hold`: the byte should read `want`; otherwise the game's value goes back once.
 void Hold(Held& h, bool hold, uint8_t want) {
-  volatile uint8_t* p = reinterpret_cast<volatile uint8_t*>(h.va);
+  volatile uint8_t* p = reinterpret_cast<volatile uint8_t*>(ss_addr(h.va));
   const uint8_t cur = *p;
   if (hold) {
     if (cur == want || cur > 1) return;  // a bool tweakable: anything else is not left to us
@@ -185,7 +186,7 @@ void Hold(Held& h, bool hold, uint8_t want) {
 }
 
 bool DeviceReady() {
-  const uintptr_t r = Rd(kRenderer);
+  const uintptr_t r = Rd(ss_addr(kRenderer));
   if (!r) return false;
   MEMORY_BASIC_INFORMATION mbi;
   if (!VirtualQuery(reinterpret_cast<void*>(r + kRendererDevice), &mbi, sizeof mbi) || mbi.State != MEM_COMMIT ||

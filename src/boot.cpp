@@ -101,8 +101,10 @@ struct Fe {
 
 Fe ReadFe() {
   Fe f;
-  if (Readable(kIntroState + 0x14, 4)) f.intro_step = static_cast<int>(Rd(kIntroState + 0x14));
-  const uintptr_t sm = Readable(kScreenMgr, 4) ? Rd(kScreenMgr) : 0;
+  const uintptr_t intro_state = ss_addr(kIntroState);
+  if (Readable(intro_state + 0x14, 4)) f.intro_step = static_cast<int>(Rd(intro_state + 0x14));
+  const uintptr_t sm_va = ss_addr(kScreenMgr);
+  const uintptr_t sm = Readable(sm_va, 4) ? Rd(sm_va) : 0;
   if (sm && Readable(sm + 0x24, 8)) {
     const uint32_t n = Rd(sm + 0x24), ids = Rd(sm + 0x28);
     if (n > 0 && n < 64 && Readable(ids + 4 * (n - 1), 4)) f.screen = static_cast<int>(Rd(ids + 4 * (n - 1)));
@@ -113,7 +115,8 @@ Fe ReadFe() {
       if (scr && Readable(scr + 0x90, 4)) f.screen_state = static_cast<int>(Rd(scr + 0x90));
     }
   }
-  const uintptr_t ls = Readable(kLayerStack, 4) ? Rd(kLayerStack) : 0;
+  const uintptr_t ls_va = ss_addr(kLayerStack);
+  const uintptr_t ls = Readable(ls_va, 4) ? Rd(ls_va) : 0;
   if (ls && Readable(ls + 0x54, 4)) {
     const int top = static_cast<int>(Rd(ls + 0x54));
     if (top >= 0 && top < 64 && Readable(ls + 0xC + 4 * top, 4)) {
@@ -125,7 +128,8 @@ Fe ReadFe() {
       }
     }
   }
-  const uintptr_t pm = Readable(kPopups, 4) ? Rd(kPopups) : 0;
+  const uintptr_t pm_va = ss_addr(kPopups);
+  const uintptr_t pm = Readable(pm_va, 4) ? Rd(pm_va) : 0;
   if (pm && Readable(pm + 0x4C, 4)) f.popup = static_cast<int>(Rd(pm + 0x4C));
   return f;
 }
@@ -165,11 +169,11 @@ using StartFn = void(__attribute__((thiscall)) *)(void*, int);
 
 // The title screen's update (game thread).
 void ENTRY_THIS TitleUpdate(void* self, float dt) {
-  reinterpret_cast<UpdateFn>(kOrigTitleUpdate)(self, dt);
+  reinterpret_cast<UpdateFn>(ss_addr(kOrigTitleUpdate))(self, dt);
   if (!g_active || g_user || g_title_done || !self) return;
   const uintptr_t s = reinterpret_cast<uintptr_t>(self);
   if (Rd(s + 0x90) != 2) return;  // not shown yet, or going out
-  const uintptr_t ls = Rd(kLayerStack);
+  const uintptr_t ls = Rd(ss_addr(kLayerStack));
   if (!ls) return;
   const int top = static_cast<int>(Rd(ls + 0x54));
   if (top < 0 || top >= 64) return;
@@ -187,20 +191,25 @@ void ENTRY_THIS TitleUpdate(void* self, float dt) {
   if (now - g_title_seen < kTitleDelayMs) return;
   InterlockedExchange(&g_title_done, 1);
   ss_log("[boot] title screen: Press Start passed for pad 0 after %.1f s (the game's own path: layer 8 popped, 0x44DBC0)", Secs());
-  reinterpret_cast<LayerFn>(kLayerPush)(reinterpret_cast<void*>(ls), 1, kLayerPressStart, 0, 0);
-  reinterpret_cast<StartFn>(kTitleStart)(self, 0);
+  reinterpret_cast<LayerFn>(ss_addr(kLayerPush))(reinterpret_cast<void*>(ls), 1, kLayerPressStart, 0, 0);
+  reinterpret_cast<StartFn>(ss_addr(kTitleStart))(self, 0);
 }
 
 bool HookTitle() {
   const uint32_t hook = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&TitleUpdate));
+  const uintptr_t vt = ss_addr(kTitleVt);
+  const uintptr_t slot_upd = vt + 15 * 4;
+  const uint32_t orig_s0 = static_cast<uint32_t>(ss_addr(kOrigTitleSlot0));
+  const uint32_t orig_s1 = static_cast<uint32_t>(ss_addr(kOrigTitleSlot1));
+  const uint32_t orig_upd = static_cast<uint32_t>(ss_addr(kOrigTitleUpdate));
   for (int i = 0; i < 400; ++i) {
-    if (Readable(kTitleVt, 0x40) && Rd(kTitleVt) == kOrigTitleSlot0 && Rd(kTitleVt + 4) == kOrigTitleSlot1) {
-      const uint32_t cur = Rd(kTitleSlotUpdate);
-      if (cur != kOrigTitleUpdate) {
+    if (Readable(vt, 0x40) && Rd(vt) == orig_s0 && Rd(vt + 4) == orig_s1) {
+      const uint32_t cur = Rd(slot_upd);
+      if (cur != orig_upd) {
         ss_log("[boot] the title screen's slot 15 holds %08x, not the known build's; boot_to_menu off", cur);
         return false;
       }
-      if (!ss_write_word(reinterpret_cast<void*>(kTitleSlotUpdate), hook)) {
+      if (!ss_write_word(reinterpret_cast<void*>(slot_upd), hook)) {
         ss_log("[boot] cannot write the title screen's vtable (error %lu); boot_to_menu off", GetLastError());
         return false;
       }
@@ -254,7 +263,8 @@ DWORD WINAPI Watch(LPVOID) {
       Stop("the main menu was not seen in time");
       break;
     }
-    if (!intro_logged && Readable(kIntroDone, 1) && *reinterpret_cast<volatile const uint8_t*>(kIntroDone)) {
+    const uintptr_t intro_done = ss_addr(kIntroDone);
+    if (!intro_logged && Readable(intro_done, 1) && *reinterpret_cast<volatile const uint8_t*>(intro_done)) {
       intro_logged = true;
       ss_log("[boot] the boot play list is over after %.1f s", Secs());
     }

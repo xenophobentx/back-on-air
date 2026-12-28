@@ -754,7 +754,7 @@ bool InOurModule(uintptr_t v) {
 // The exe's CreateFileA import slot (.idata, 0xB9B1A8): hooked when it holds something outside this DLL (the
 // protection may refill the table after start; overlay.cpp may chain on top of us, or we on top of it). One minute.
 DWORD WINAPI CreateFileThread(void*) {
-  const uintptr_t slot = 0xB9B1A8;
+  const uintptr_t slot = ss_addr(0xB9B1A8);
   const DWORD t0 = GetTickCount();
   bool logged = false, in_chain = false;
   const uintptr_t mine = reinterpret_cast<uintptr_t>(&CreateFileAHook);

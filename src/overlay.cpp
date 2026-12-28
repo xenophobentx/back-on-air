@@ -247,30 +247,32 @@ struct Slot {
 // The slot holds the system function (the loader or the protection's start-up filled it): take it once.
 // Not filled yet: false (try again). Filled with something else: hooked anyway when it is inside a system module.
 bool TryHook(Slot& s) {
-  const uintptr_t cur = *reinterpret_cast<volatile uintptr_t*>(s.iat);
+  const uintptr_t iat = ss_addr(s.iat);
+  const uintptr_t img_end = ss_addr(kImageSectionsEnd);
+  const uintptr_t cur = *reinterpret_cast<volatile uintptr_t*>(iat);
   if (cur == reinterpret_cast<uintptr_t>(s.hook)) return true;
   // Empty, or still the import's name entry (inside the image's own sections, below 0x118E000): not filled yet.
-  if (cur < 0x10000 || (cur >= 0x400000 && cur < kImageSectionsEnd)) return false;
+  if (cur < 0x10000 || (cur >= 0x400000 && cur < img_end)) return false;
   HMODULE m = GetModuleHandleA(s.dll);
   const uintptr_t want = m ? reinterpret_cast<uintptr_t>(GetProcAddress(m, s.name)) : 0;
   const std::string mod = Lower(ModuleOf(cur));
   // The start-up code of the Steam exe fills the kernel32 slots with its own forwarders (addresses above the image's
   // sections, in memory it adds to the exe); those are taken as they are and called as the original.
-  const bool forwarder = cur >= kImageSectionsEnd && mod == "splitsecond.exe";
+  const bool forwarder = cur >= img_end && mod == "splitsecond.exe";
   if (cur != want && !forwarder && mod.find("kernel") == std::string::npos && mod.find("shell32") == std::string::npos) {
     static int said = 0;
     if (said++ < 8) ss_log("[overlay] the %s import slot 0x%X holds %p in %s (not the system function); left alone",
-                           s.name, static_cast<unsigned>(s.iat), reinterpret_cast<void*>(cur), mod.c_str());
+                           s.name, static_cast<unsigned>(iat), reinterpret_cast<void*>(cur), mod.c_str());
     return false;
   }
   *s.original = reinterpret_cast<void*>(cur);
-  if (!ss_write_word(reinterpret_cast<void*>(s.iat), reinterpret_cast<uintptr_t>(s.hook))) {
-    ss_log("[overlay] cannot write the %s import slot 0x%X (error %lu)", s.name, static_cast<unsigned>(s.iat), GetLastError());
+  if (!ss_write_word(reinterpret_cast<void*>(iat), reinterpret_cast<uintptr_t>(s.hook))) {
+    ss_log("[overlay] cannot write the %s import slot 0x%X (error %lu)", s.name, static_cast<unsigned>(iat), GetLastError());
     return false;
   }
   if (s.done) ss_log("[overlay] the %s import slot was written back by someone (%p, %s); hooked again", s.name,
                      reinterpret_cast<void*>(cur), mod.c_str());
-  else ss_log("[overlay] %s hooked at import slot 0x%X (original %p in %s)", s.name, static_cast<unsigned>(s.iat),
+  else ss_log("[overlay] %s hooked at import slot 0x%X (original %p in %s)", s.name, static_cast<unsigned>(iat),
               reinterpret_cast<void*>(cur), mod.c_str());
   s.done = true;
   return true;
@@ -322,23 +324,28 @@ bool KnownTrackCode() {
   // 0x4751E0: mov eax,[esp+4]; test eax,eax; jl; cmp eax,0Fh. 0x485190: mov eax,[esp+4]; cmp eax,[0xD6FC44].
   static const uint8_t a[] = {0x8B, 0x44, 0x24, 0x04, 0x85, 0xC0, 0x7C, 0x11, 0x83, 0xF8, 0x0F};
   static const uint8_t b[] = {0x8B, 0x44, 0x24, 0x04, 0x3B, 0x05, 0x44, 0xFC, 0xD6, 0x00};
-  return !memcmp(reinterpret_cast<const void*>(0x4751E0), a, sizeof a) &&
-         !memcmp(reinterpret_cast<const void*>(0x485190), b, sizeof b);
+  return ss_sig_match(0x4751E0, a, sizeof a) && ss_sig_match(0x485190, b, sizeof b);
 }
 
 void ExtendTracks() {
+  const uintptr_t tid_t = ss_addr(kTrackIdTable), tid_v = ss_addr(kTrackIdView);
+  const uintptr_t evs_t = ss_addr(kEvsTable), evs_v = ss_addr(kEvsView);
+  const uintptr_t qp_t = ss_addr(kQpTable), qp_v = ss_addr(kQpView);
+  const uintptr_t lvl_t = ss_addr(kLevelTable), lvl_v = ss_addr(kLevelView);
+  const uintptr_t sub_t = ss_addr(kSubTable), sub_v = ss_addr(kSubView);
+  const uintptr_t pth_t = ss_addr(kPathTable), pth_v = ss_addr(kPathView);
   // The views are filled by static initializers at start: wait until they hold the stock tables.
   bool ready = false;
   for (int i = 0; i < 120000 && !ready; i += 5) {
-    ready = Rd(kTrackIdView) == kTrackIdTable && Rd(kTrackIdView + 4) == kStockTracks && Rd(kQpView) == kQpTable &&
-            Rd(kQpView + 4) == kStockTracks && Rd(kLevelView) == kLevelTable && Rd(kLevelView + 4) == kStockTracks &&
-            Rd(kSubView) == kSubTable && Rd(kSubView + 4) == kStockTracks && Rd(kPathView) == kPathTable &&
-            Rd(kPathView + 4) == kStockTracks && Rd(kEvsView) == kEvsTable;
+    ready = Rd(tid_v) == tid_t && Rd(tid_v + 4) == kStockTracks && Rd(qp_v) == qp_t &&
+            Rd(qp_v + 4) == kStockTracks && Rd(lvl_v) == lvl_t && Rd(lvl_v + 4) == kStockTracks &&
+            Rd(sub_v) == sub_t && Rd(sub_v + 4) == kStockTracks && Rd(pth_v) == pth_t &&
+            Rd(pth_v + 4) == kStockTracks && Rd(evs_v) == evs_t;
     if (!ready) Sleep(5);
   }
   if (!ready) {
     ss_log("[overlay] dlc_tracks: the track tables never held the stock values (%08X %u, %08X %u, %08X %u); no track added",
-           Rd(kTrackIdView), Rd(kTrackIdView + 4), Rd(kQpView), Rd(kQpView + 4), Rd(kLevelView), Rd(kLevelView + 4));
+           Rd(tid_v), Rd(tid_v + 4), Rd(qp_v), Rd(qp_v + 4), Rd(lvl_v), Rd(lvl_v + 4));
     return;
   }
   if (!KnownTrackCode()) {
@@ -346,11 +353,11 @@ void ExtendTracks() {
     return;
   }
   const uint32_t n = kStockTracks;
-  memcpy(g_ids, reinterpret_cast<const void*>(kTrackIdTable), n * sizeof(Pair));
-  memcpy(g_qp, reinterpret_cast<const void*>(kQpTable), n * sizeof(Pair));
-  memcpy(g_levels, reinterpret_cast<const void*>(kLevelTable), n * sizeof(Pair));
-  memcpy(g_subs, reinterpret_cast<const void*>(kSubTable), n * sizeof(Pair));
-  memcpy(g_paths, reinterpret_cast<const void*>(kPathTable), n * sizeof(Pair));
+  memcpy(g_ids, reinterpret_cast<const void*>(tid_t), n * sizeof(Pair));
+  memcpy(g_qp, reinterpret_cast<const void*>(qp_t), n * sizeof(Pair));
+  memcpy(g_levels, reinterpret_cast<const void*>(lvl_t), n * sizeof(Pair));
+  memcpy(g_subs, reinterpret_cast<const void*>(sub_t), n * sizeof(Pair));
+  memcpy(g_paths, reinterpret_cast<const void*>(pth_t), n * sizeof(Pair));
   uint32_t k = 0;
   for (const NewTrack& t : g_tracks) {
     uint32_t movie = 0;
@@ -376,7 +383,7 @@ void ExtendTracks() {
   struct View {
     uintptr_t view;
     Pair* table;
-  } views[] = {{kTrackIdView, g_ids}, {kQpView, g_qp}, {kLevelView, g_levels}, {kSubView, g_subs}, {kPathView, g_paths}};
+  } views[] = {{tid_v, g_ids}, {qp_v, g_qp}, {lvl_v, g_levels}, {sub_v, g_subs}, {pth_v, g_paths}};
   for (const View& v : views) {
     ss_write_word(reinterpret_cast<void*>(v.view), reinterpret_cast<uintptr_t>(v.table));
     ss_write_word(reinterpret_cast<void*>(v.view + 4), n + k);
@@ -405,7 +412,7 @@ DWORD WINAPI OverlayThread(LPVOID) {
     if (next_dump < 4 && GetTickCount() - t0 >= kDumpAt[next_dump]) {
       ++next_dump;
       for (const Slot& s : g_slots) {
-        const uintptr_t v = *reinterpret_cast<volatile uintptr_t*>(s.iat);
+        const uintptr_t v = *reinterpret_cast<volatile uintptr_t*>(ss_addr(s.iat));
         if (s.wanted && !s.done) ss_log("[overlay] t+%lus: the %s slot is not hooked yet, it holds %p (%s)", (GetTickCount() - t0) / 1000, s.name,
                             reinterpret_cast<void*>(v), ModuleOf(v).c_str());
       }
@@ -437,7 +444,7 @@ bool MemOk(uintptr_t p, size_t n) {
 
 // The car name of database row i ("?" when out of range or unreadable).
 std::string CarName(uint32_t i) {
-  const uintptr_t db = Rd(kCarDb);
+  const uintptr_t db = Rd(ss_addr(kCarDb));
   if (!MemOk(db, 12)) return "?";
   const uint32_t n = Rd(db + 4);
   const uintptr_t rows = Rd(db + 8);
@@ -479,7 +486,7 @@ DWORD WINAPI CarsThread(LPVOID) {
   int lines = 0;
   for (;;) {
     Sleep(500);
-    const uintptr_t m = Rd(kUnlockMgr), db = Rd(kCarDb);
+    const uintptr_t m = Rd(ss_addr(kUnlockMgr)), db = Rd(ss_addr(kCarDb));
     if (!MemOk(m, 0x48) || !MemOk(db, 12) || !Rd(db + 4)) continue;
     if (!initial) {
       if (!Rd(m + 0x1C)) continue;

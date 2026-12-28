@@ -191,7 +191,7 @@ void TimingRead(IDirect3DDevice9* d) {
     if (g_st_lines++ < 60)
       ss_log("[blur] timing: the blur pass took %.3f ms on the GPU (mean of %d, worst %.3f), motion_blur_quality %s, QUALITY %d; "
              "MB_motionBlurParams %.3f %.3f %.3f %.3f",
-             g_st_sum / g_st_n, g_st_n, g_st_max, mblur::LevelName(g_level), static_cast<int>(*reinterpret_cast<const volatile uint32_t*>(kQuality)),
+             g_st_sum / g_st_n, g_st_n, g_st_max, mblur::LevelName(g_level), static_cast<int>(*reinterpret_cast<const volatile uint32_t*>(ss_addr(kQuality))),
              par[0], par[1], par[2], par[3]);
     g_st_sum = g_st_max = 0.0;
     g_st_n = 0;
@@ -240,7 +240,7 @@ void TimingEnd() {
 }
 
 // The exe's .data (picture.cpp checked the image base before anything here starts).
-int QualityLevel() { return static_cast<int>(*reinterpret_cast<const volatile uint32_t*>(kQuality)); }
+int QualityLevel() { return static_cast<int>(*reinterpret_cast<const volatile uint32_t*>(ss_addr(kQuality))); }
 
 void SetOwn(IDirect3DDevice9* d, int reg) {
   if (reg < 0) return;
@@ -275,8 +275,9 @@ bool Readable(uintptr_t p, size_t n) {
 
 // As deband.cpp: the slot's word is swapped under ss_write_word's lock and the hook calls what was there.
 bool HookDevice() {
-  if (!Readable(kRenderer, 4)) return false;
-  const uintptr_t r = *reinterpret_cast<const volatile uint32_t*>(kRenderer);
+  const uintptr_t rend_va = ss_addr(kRenderer);
+  if (!Readable(rend_va, 4)) return false;
+  const uintptr_t r = *reinterpret_cast<const volatile uint32_t*>(rend_va);
   if (!r || !Readable(r + kRendererDevice, 4)) return false;
   const uintptr_t dev = *reinterpret_cast<const volatile uint32_t*>(r + kRendererDevice);
   if (!dev || !Readable(dev, 4)) return false;

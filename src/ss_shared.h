@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include "addrs.h"
 
 void ss_log(const char* fmt, ...);        // one line into splitsecond-patch.log
 std::string ss_conf(const char* key);     // value of a key in splitsecond.conf ("" when absent)

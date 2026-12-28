@@ -42,7 +42,7 @@ int ParseMb(const std::string& v) {
 }
 // The pool and its live limit, or 0 while there is none (menus, loading).
 uintptr_t Pool(uintptr_t* mgr_out = nullptr) {
-  const uintptr_t env = U32(U32(kGame) + 0x28), mgr = env ? U32(env + 0x34) : 0;
+  const uintptr_t env = U32(U32(ss_addr(kGame)) + 0x28), mgr = env ? U32(env + 0x34) : 0;
   const uintptr_t pool = mgr ? U32(U32(mgr + 0x54) + 0xC) : 0;
   const uint32_t limit = pool ? U32(pool + 4) : 0;
   if (mgr_out) *mgr_out = mgr;
@@ -133,7 +133,8 @@ void ss_streampool_present() {
     const DWORD now = GetTickCount();
     if (!g_first) g_first = now;
     uint8_t a[sizeof kCtorSig], b[sizeof kCheckSig];
-    if (Get(0x7C654F, a, sizeof a) && !memcmp(a, kCtorSig, sizeof a) && Get(0xABEF9E, b, sizeof b) && !memcmp(b, kCheckSig, sizeof b)) {
+    if (Get(ss_addr(0x7C654F), a, sizeof a) && ss_sig_match(0x7C654F, kCtorSig, sizeof a) &&
+        Get(ss_addr(0xABEF9E), b, sizeof b) && ss_sig_match(0xABEF9E, kCheckSig, sizeof b)) {
       g_ok = 1, ss_log("[pool] stream_pool %ld MB (0 = game), hold at %u nodes", g_want_mb, kHoldNodes);
     } else {
       if (now - g_first > 120000) g_ok = -1, ss_log("[pool] not the known build (the pool's code differs): off");

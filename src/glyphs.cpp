@@ -159,7 +159,7 @@ std::string g_replay_orig[2], g_replay_shown[2], g_replay_logged = "-";
 // The device the menus' player uses ({type, index}; type 0 pad, 1 keyboard): the front end's input block
 // (0x4D60F0, object *(0xD64E08)) passes *(+0x64) to every action query.
 bool ActiveDevice(uint32_t* type, uint32_t* index) {
-  const uintptr_t fe = *reinterpret_cast<const uintptr_t*>(kFrontEnd);
+  const uintptr_t fe = *reinterpret_cast<const uintptr_t*>(ss_addr(kFrontEnd));
   if (!fe || IsBadReadPtr(reinterpret_cast<const void*>(fe + 0x64), 4)) return false;
   const uint32_t* d = *reinterpret_cast<const uint32_t* const*>(fe + 0x64);
   if (!d || IsBadReadPtr(d, 8) || d[0] > 1) return false;
@@ -184,7 +184,7 @@ const char* const kPadTriggers[5][2] = {{"LT", "RT"}, {"LT", "RT"}, {"L2", "R2"}
 bool ReplayBinding(bool keyboard, uint32_t out[4]) {
   uint32_t type = 0, index = 0;
   const bool exact = ActiveDevice(&type, &index) && (type == 1) == keyboard;
-  const uintptr_t mgr = *reinterpret_cast<const uintptr_t*>(kInputManager);
+  const uintptr_t mgr = *reinterpret_cast<const uintptr_t*>(ss_addr(kInputManager));
   if (!mgr || IsBadReadPtr(reinterpret_cast<const void*>(mgr + 0xCF6C), 8)) return false;
   const uint32_t count = *reinterpret_cast<const uint32_t*>(mgr + 0xCF6C);
   const uintptr_t arr = *reinterpret_cast<const uintptr_t*>(mgr + 0xCF70);
@@ -237,7 +237,7 @@ std::string ReplayLabel(Set set) {
 // written again (the call may come every frame while the banner is up).
 void LabelReplayBanner(void* movie) {
   const uint32_t* vt = *static_cast<const uint32_t* const*>(movie);
-  if (reinterpret_cast<uintptr_t>(vt) != kMovieVt || vt[0x2C / 4] != kSetVarOrig || vt[0x30 / 4] != kGetVarOrig) return;
+  if (reinterpret_cast<uintptr_t>(vt) != ss_addr(kMovieVt) || vt[0x2C / 4] != ss_addr(kSetVarOrig) || vt[0x30 / 4] != ss_addr(kGetVarOrig)) return;
   const SetVarFn setv = reinterpret_cast<SetVarFn>(vt[0x2C / 4]);
   const GetVarFn getv = reinterpret_cast<GetVarFn>(vt[0x30 / 4]);
   const Set set = static_cast<Set>(g_effective);
@@ -262,8 +262,8 @@ void LabelReplayBanner(void* movie) {
 }
 
 uint32_t __attribute__((thiscall)) InvokeHook(void* movie, const char* path, void* result, const void* args, uint32_t n) {
-  const InvokeFn orig = reinterpret_cast<InvokeFn>(kInvokeOrig);
-  if (reinterpret_cast<uintptr_t>(path) == kCameraIconShow && g_replay_ok && movie) {
+  const InvokeFn orig = reinterpret_cast<InvokeFn>(ss_addr(kInvokeOrig));
+  if (reinterpret_cast<uintptr_t>(path) == ss_addr(kCameraIconShow) && g_replay_ok && movie) {
     const uint32_t r = orig(movie, path, result, args, n);
     if (r & 0xff) LabelReplayBanner(movie);
     return r;
@@ -271,9 +271,9 @@ uint32_t __attribute__((thiscall)) InvokeHook(void* movie, const char* path, voi
   const Set set = static_cast<Set>(g_effective);
   if (set != kKeyboard && n == 1 && args) {
     const uint32_t* v = static_cast<const uint32_t*>(args);
-    if (v[0] == 4 && v[2] == kGenKeyLong) {
+    if (v[0] == 4 && v[2] == ss_addr(kGenKeyLong)) {
       for (const FrameSite& g : kFrameSites) {
-        if (reinterpret_cast<uintptr_t>(path) != g.path) continue;
+        if (reinterpret_cast<uintptr_t>(path) != ss_addr(g.path)) continue;
         uint32_t copy[4];
         memcpy(copy, args, sizeof copy);
         copy[2] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(set == kPlayStation ? g.ps3 : g.xenon));
@@ -287,26 +287,32 @@ uint32_t __attribute__((thiscall)) InvokeHook(void* movie, const char* path, voi
 
 bool CheckFrameSites() {
   if (g_frames_checked) return g_frames_ok;
+  const uintptr_t inv_slot = ss_addr(kInvokeSlot);
+  const uintptr_t gen_key = ss_addr(kGenKeyLong);
+  const uint32_t inv_orig = static_cast<uint32_t>(ss_addr(kInvokeOrig));
   bool ok = GetModuleHandleA(nullptr) == reinterpret_cast<HMODULE>(0x400000) &&
-            !IsBadReadPtr(reinterpret_cast<const void*>(kInvokeSlot), 4) && !IsBadReadPtr(reinterpret_cast<const void*>(kGenKeyLong), 14) &&
-            memcmp(reinterpret_cast<const void*>(kGenKeyLong), "PC_GenKeyLong", 14) == 0;
+            !IsBadReadPtr(reinterpret_cast<const void*>(inv_slot), 4) && !IsBadReadPtr(reinterpret_cast<const void*>(gen_key), 14) &&
+            memcmp(reinterpret_cast<const void*>(gen_key), "PC_GenKeyLong", 14) == 0;
   for (int i = 0; ok && i < 5; ++i) {
+    const uintptr_t p = ss_addr(kFrameSites[i].path);
     size_t n = strlen(kFrameSites[i].text);
-    ok = !IsBadReadPtr(reinterpret_cast<const void*>(kFrameSites[i].path), n + 1) &&
-         memcmp(reinterpret_cast<const void*>(kFrameSites[i].path), kFrameSites[i].text, n + 1) == 0;
+    ok = !IsBadReadPtr(reinterpret_cast<const void*>(p), n + 1) &&
+         memcmp(reinterpret_cast<const void*>(p), kFrameSites[i].text, n + 1) == 0;
   }
-  const uint32_t slot = ok ? *reinterpret_cast<const uint32_t*>(kInvokeSlot) : 0;
+  const uint32_t slot = ok ? *reinterpret_cast<const uint32_t*>(inv_slot) : 0;
   const uint32_t mine = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&InvokeHook));
-  if (ok && slot != kInvokeOrig && slot != mine) ok = false;
+  if (ok && slot != inv_orig && slot != mine) ok = false;
   g_frames_checked = true;
   g_frames_ok = ok;
-  const uint32_t* mvt = reinterpret_cast<const uint32_t*>(kMovieVt);
-  g_replay_ok = ok && !IsBadReadPtr(reinterpret_cast<const void*>(kCameraIconShow), 15) &&
-                memcmp(reinterpret_cast<const void*>(kCameraIconShow), "CameraIconShow", 15) == 0 &&
-                mvt[0x2C / 4] == kSetVarOrig && mvt[0x30 / 4] == kGetVarOrig && kMovieVt + 0x48 == kInvokeSlot &&
-                !IsBadReadPtr(reinterpret_cast<const void*>(kInputManager), 4) &&
-                !memcmp(reinterpret_cast<const void*>(0x4D6124), "\x8B\x46\x64", 3) &&     // mov eax, [esi+0x64]
-                !memcmp(reinterpret_cast<const void*>(0x4D6166), "\x8B\x0D\xC8\x46\xD6\x00", 6);  // mov ecx, [0xD646C8]
+  const uintptr_t mvt_va = ss_addr(kMovieVt);
+  const uint32_t* mvt = reinterpret_cast<const uint32_t*>(mvt_va);
+  const uintptr_t cam_show = ss_addr(kCameraIconShow);
+  g_replay_ok = ok && !IsBadReadPtr(reinterpret_cast<const void*>(cam_show), 15) &&
+                memcmp(reinterpret_cast<const void*>(cam_show), "CameraIconShow", 15) == 0 &&
+                mvt[0x2C / 4] == ss_addr(kSetVarOrig) && mvt[0x30 / 4] == ss_addr(kGetVarOrig) && mvt_va + 0x48 == inv_slot &&
+                !IsBadReadPtr(reinterpret_cast<const void*>(ss_addr(kInputManager)), 4) &&
+                ss_sig_match(0x4D6124, reinterpret_cast<const uint8_t*>("\x8B\x46\x64"), 3) &&     // mov eax, [esi+0x64]
+                ss_sig_match(0x4D6166, reinterpret_cast<const uint8_t*>("\x8B\x0D\xC8\x46\xD6\x00"), 6);  // mov ecx, [0xD646C8]
   if (ok && !g_replay_ok) ss_log("[glyphs] the Instant Replay banner's data is not the known build; its text is left as the game's");
   if (!ok) ss_log("[glyphs] the prompt bar's data in the image is not the known build; its icons are left as the game draws them");
   return ok;
@@ -315,7 +321,7 @@ bool CheckFrameSites() {
 // Points the movie's Invoke slot at the wrapper (once; with the keyboard set too, for the replay banner's key).
 void InstallFrameHook() {
   if (g_frames_hooked || !CheckFrameSites()) return;
-  uint32_t* slot = reinterpret_cast<uint32_t*>(kInvokeSlot);
+  uint32_t* slot = reinterpret_cast<uint32_t*>(ss_addr(kInvokeSlot));
   const uint32_t mine = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&InvokeHook));
   if (*slot != mine && !ss_write_word(slot, mine)) {
     ss_log("[glyphs] cannot write the movie vtable slot at %p (error %lu)", slot, GetLastError());
@@ -389,7 +395,7 @@ const char* __cdecl PadNameLookup(uint32_t hash) {
   if (s < 0 || s >= 5) return nullptr;  // keyboard: the game's own text
   for (int i = 0; i < kPadNameCount; ++i) {
     if (g_pad_hash[i] != hash) continue;
-    int lang = *reinterpret_cast<const volatile int*>(kLanguage);
+    int lang = *reinterpret_cast<const volatile int*>(ss_addr(kLanguage));
     if (lang < 0 || lang >= 8) lang = 1;
     const char* t = g_pad_text[s][lang][i];
     if (InterlockedIncrement(&g_names_answers) <= 12) ss_log("[glyphs] pad name: %s -> '%s' (%s)", kPadKeys[i], t, kSetNames[set]);
@@ -417,17 +423,17 @@ void FillPadTexts() {
 void InstallPadNames() {
   if (!g_names_checked) {
     g_names_checked = true;
-    g_names_ok = !IsBadReadPtr(reinterpret_cast<const void*>(kDictLookupCall), 17) &&
-                 !memcmp(reinterpret_cast<const void*>(kDictLookupCall), "\x8B\x46\x04\x85\xC0\x74\x0A\x57\xFF\xD0\x83\xC4\x04\x85\xC0\x75\x1D", 17) &&
-                 !memcmp(reinterpret_cast<const void*>(kDictHash), "\x81\xEC\x00\x02\x00\x00\x56\x8B\xF1", 9) &&
-                 !memcmp(reinterpret_cast<const void*>(kDictFind), "\x56\x8B\x71\x10\x57\x8B\x7C\x24\x0C", 9) &&
-                 !memcmp(reinterpret_cast<const void*>(0xBA1DB0), "JOY_BUTTON_1", 13) &&
-                 !memcmp(reinterpret_cast<const void*>(0xBA1FE0), "JOY_AXIS_ZNEG", 14);
+    g_names_ok = !IsBadReadPtr(reinterpret_cast<const void*>(ss_addr(kDictLookupCall)), 17) &&
+                 ss_sig_match(kDictLookupCall, reinterpret_cast<const uint8_t*>("\x8B\x46\x04\x85\xC0\x74\x0A\x57\xFF\xD0\x83\xC4\x04\x85\xC0\x75\x1D"), 17) &&
+                 ss_sig_match(kDictHash, reinterpret_cast<const uint8_t*>("\x81\xEC\x00\x02\x00\x00\x56\x8B\xF1"), 9) &&
+                 ss_sig_match(kDictFind, reinterpret_cast<const uint8_t*>("\x56\x8B\x71\x10\x57\x8B\x7C\x24\x0C"), 9) &&
+                 !memcmp(reinterpret_cast<const void*>(ss_addr(0xBA1DB0)), "JOY_BUTTON_1", 13) &&
+                 !memcmp(reinterpret_cast<const void*>(ss_addr(0xBA1FE0)), "JOY_AXIS_ZNEG", 14);
     if (!g_names_ok) ss_log("[glyphs] the dictionary's lookup is not the known build: pad controls keep the game's names");
     else FillPadTexts();
   }
   if (!g_names_ok) return;
-  const uintptr_t dict = *reinterpret_cast<const volatile uintptr_t*>(kDictObj);
+  const uintptr_t dict = *reinterpret_cast<const volatile uintptr_t*>(ss_addr(kDictObj));
   if (!dict || IsBadReadPtr(reinterpret_cast<const void*>(dict), 8)) return;
   volatile LONG* fn = reinterpret_cast<volatile LONG*>(dict + 4);
   const LONG mine = static_cast<LONG>(reinterpret_cast<uintptr_t>(&PadNameLookup));
@@ -449,8 +455,8 @@ void InstallPadNames() {
   uint32_t h[kPadNameCount];
   std::string orig;
   for (int i = 0; i < kPadNameCount; ++i) {
-    h[i] = reinterpret_cast<DictHashFn>(kDictHash)(reinterpret_cast<void*>(dict), kPadKeys[i]);
-    const char* t = reinterpret_cast<DictFindFn>(kDictFind)(reinterpret_cast<const void*>(data), h[i]);
+    h[i] = reinterpret_cast<DictHashFn>(ss_addr(kDictHash))(reinterpret_cast<void*>(dict), kPadKeys[i]);
+    const char* t = reinterpret_cast<DictFindFn>(ss_addr(kDictFind))(reinterpret_cast<const void*>(data), h[i]);
     if (!t || IsBadReadPtr(t, 1)) {
       if (g_names_data != data) ss_log("[glyphs] %s is not in the dictionary (yet): pad names wait", kPadKeys[i]);
       g_names_data = data;
@@ -471,7 +477,7 @@ void InstallPadNames() {
   g_names_data = data;
   ss_log("[glyphs] pad controls named by the button prompts, the keyboard set keeps the game's names "
          "(dictionary %p, language %d, the game's pad list %s); the game's: %s",
-         reinterpret_cast<void*>(dict), *reinterpret_cast<const volatile int*>(kLanguage),
+         reinterpret_cast<void*>(dict), *reinterpret_cast<const volatile int*>(ss_addr(kLanguage)),
          g_pad_layout == 1 ? "all Xbox 360 layout" : g_pad_layout == 2 ? "not all Xbox 360 layout: the game's names stay" : "not reported",
          orig.c_str());
 }

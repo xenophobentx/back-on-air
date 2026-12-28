@@ -96,13 +96,13 @@ bool Readable(uintptr_t p, size_t n) {
   return reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize >= p + n;
 }
 IDirect3DDevice9* GameDevice() {
-  const uintptr_t r = Rd(kRenderer);
+  const uintptr_t r = Rd(ss_addr(kRenderer));
   if (!r || !Readable(r + 0x578, 4)) return nullptr;
   return reinterpret_cast<IDirect3DDevice9*>(Rd(r + 0x578));
 }
 // The surface the frame end (0x50E400) copies to the back buffer, or presents: renderer -> set -> target -> surface.
 IDirect3DSurface9* FinalSurface() {
-  const uintptr_t r = Rd(kRenderer);
+  const uintptr_t r = Rd(ss_addr(kRenderer));
   if (!r || !Readable(r + 4, 4)) return nullptr;
   const uintptr_t set = Rd(r + 4);
   if (!set || !Readable(set + 0x64, 4)) return nullptr;

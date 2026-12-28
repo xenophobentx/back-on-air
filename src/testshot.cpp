@@ -189,7 +189,7 @@ bool WordAllowed(uintptr_t at) {
   }
   const uintptr_t end = at + sizeof(void*);
   if (end < at) return false;
-  if (map.base == 0x400000 && at < 0xB9B000 && end > 0x401000) return false;
+  if (map.base == 0x400000 && at < ss_addr(0xB9B000) && end > 0x401000) return false;
   if (end <= map.base || at >= map.end) return true;  // not the exe (d3d9, fmod, a heap block, this DLL)
   for (int i = 0; i < map.n; ++i)
     if (at >= map.lo[i] && end <= map.hi[i]) return true;

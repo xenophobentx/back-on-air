@@ -411,8 +411,9 @@ bool Readable(uintptr_t p, size_t n) {
 }
 
 bool HookDevice() {
-  if (!Readable(kRenderer, 4)) return false;
-  const uintptr_t r = *reinterpret_cast<const volatile uint32_t*>(kRenderer);
+  const uintptr_t rend_va = ss_addr(kRenderer);
+  if (!Readable(rend_va, 4)) return false;
+  const uintptr_t r = *reinterpret_cast<const volatile uint32_t*>(rend_va);
   if (!r || !Readable(r + kRendererDevice, 4)) return false;
   const uintptr_t dev = *reinterpret_cast<const volatile uint32_t*>(r + kRendererDevice);
   if (!dev || !Readable(dev, 4)) return false;

@@ -28,6 +28,7 @@
 #include <xinput.h>
 
 #include <cmath>
+#include "addrs.h"
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -534,7 +535,7 @@ int SplitControl(int slot, uintptr_t mgr, const uint32_t* devid, const uint32_t*
   uintptr_t row = 0;
   if (slot == 2) {
     for (uint32_t i = 0; i < 0x100 && !row; ++i) {
-      const uintptr_t r = kFixedRows + i * kRowSize;
+      const uintptr_t r = ss_addr(kFixedRows) + i * kRowSize;
       if (Rd(r) == kActionEnd) break;
       if (Rd(r) == *action) row = r;
     }
@@ -584,7 +585,7 @@ using QueryEdgeFn = uint32_t(__attribute__((thiscall)) *)(void*, const uint32_t*
 float SPLIT_THIS SplitQuery0(void* self, const uint32_t* devid, const uint32_t* action) {
   padsplit::Swap sw[2];
   const int n = SplitBefore(0, self, devid, action, sw);
-  const float v = reinterpret_cast<QueryValueFn>(kQueryOrig[0])(self, devid, action);
+  const float v = reinterpret_cast<QueryValueFn>(ss_addr(kQueryOrig[0]))(self, devid, action);
   padsplit::Restore(sw, n);
   return v;
 }
@@ -592,7 +593,7 @@ template <int kSlot>
 uint32_t SPLIT_THIS SplitQueryEdge(void* self, const uint32_t* devid, const uint32_t* action) {
   padsplit::Swap sw[2];
   const int n = SplitBefore(kSlot, self, devid, action, sw);
-  const uint32_t v = reinterpret_cast<QueryEdgeFn>(kQueryOrig[kSlot])(self, devid, action);
+  const uint32_t v = reinterpret_cast<QueryEdgeFn>(ss_addr(kQueryOrig[kSlot]))(self, devid, action);
   padsplit::Restore(sw, n);
   return v;
 }
@@ -605,23 +606,26 @@ void SplitInstall() {
   }
   const uintptr_t mine[3] = {reinterpret_cast<uintptr_t>(&SplitQuery0), reinterpret_cast<uintptr_t>(&SplitQueryEdge<1>),
                              reinterpret_cast<uintptr_t>(&SplitQueryEdge<2>)};
-  uint32_t* vt = reinterpret_cast<uint32_t*>(kQueryVt);
+  const uintptr_t qvt = ss_addr(kQueryVt);
+  uint32_t* vt = reinterpret_cast<uint32_t*>(qvt);
+  uint32_t orig[3];
+  for (int i = 0; i < 3; ++i) orig[i] = static_cast<uint32_t>(ss_addr(kQueryOrig[i]));
   bool known = !IsBadReadPtr(vt, 12);
-  for (int i = 0; known && i < 3; ++i) known = vt[i] == kQueryOrig[i] || vt[i] == mine[i];
+  for (int i = 0; known && i < 3; ++i) known = vt[i] == orig[i] || vt[i] == mine[i];
   if (!known) {
     ss_log("[pad] split triggers not in: the input query table at 0x%08X is not the known build (LT and RT share Z)",
-           static_cast<unsigned>(kQueryVt));
+           static_cast<unsigned>(qvt));
     return;
   }
   for (int i = 0; i < 3; ++i)
     if (vt[i] != mine[i] && !ss_write_word(&vt[i], mine[i])) {
       ss_log("[pad] split triggers not in: cannot write query slot %d (error %lu)", i, GetLastError());
-      for (int j = 0; j < i; ++j) ss_write_word(&vt[j], kQueryOrig[j]);
+      for (int j = 0; j < i; ++j) ss_write_word(&vt[j], orig[j]);
       return;
     }
   g_split_on = true;
   ss_log("[pad] split triggers on: an action bound to Z+ / Z- reads LT / RT alone on the virtual pads (query slots 0-2 of 0x%08X)",
-         static_cast<unsigned>(kQueryVt));
+         static_cast<unsigned>(qvt));
 }
 
 struct VPad final : IDirectInputDevice8A {

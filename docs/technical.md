@@ -23,6 +23,9 @@ DirectInput. The base (60 fps):
 Before anything is done, the vtables and objects are compared with the known build; on any mismatch the DLL does nothing.
 
 * `src/proxy.cpp` the dinput8 forwarder, starts the patcher.
+* `src/addrs.h` / `src/addrs.cpp` runtime VA translation and signature matching across supported Steam builds
+  (English/German build 385319 identity pass-through, Russian depot 297867 sorted table + `.data` shift,
+  Polish depot 297866 sorted table; unit test `make addrstest`).
 * `src/audio.cpp` the audio part (below), `src/reverb_presets.h` the authored reverb parameters, `src/mixer.h` the
   mixer's live API (for the overlay).
 * `src/patch.cpp` the takeover, the step, the AI gate, the rings.

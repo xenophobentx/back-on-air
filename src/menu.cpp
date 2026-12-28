@@ -1634,19 +1634,20 @@ bool ss_game_keyboard_hook() {
   if (reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr)) != 0x400000) return false;
   HMODULE u = GetModuleHandleA("user32.dll");
   const uintptr_t real = u ? reinterpret_cast<uintptr_t>(GetProcAddress(u, "GetKeyboardState")) : 0;
-  const uintptr_t cur = *reinterpret_cast<const volatile uintptr_t*>(kIatGetKeyboardState);
+  const uintptr_t iat = ss_addr(kIatGetKeyboardState);
+  const uintptr_t cur = *reinterpret_cast<const volatile uintptr_t*>(iat);
   if (!real || cur != real) {
     ss_log("[menu] the game's GetKeyboardState import holds %08lx, not user32's %08lx; its keyboard is not quieted while the menu is open",
            static_cast<unsigned long>(cur), static_cast<unsigned long>(real));
     return false;
   }
   g_game_gks = reinterpret_cast<GetKeyboardStateFn>(real);
-  if (!ss_write_word(reinterpret_cast<void*>(kIatGetKeyboardState), reinterpret_cast<uintptr_t>(&QuietGetKeyboardState))) {
+  if (!ss_write_word(reinterpret_cast<void*>(iat), reinterpret_cast<uintptr_t>(&QuietGetKeyboardState))) {
     ss_log("[menu] cannot write the game's GetKeyboardState import; its keyboard is not quieted while the menu is open");
     return false;
   }
   ss_log("[menu] the game's keyboard (GetKeyboardState import %p) reads nothing pressed while the menu is open",
-         reinterpret_cast<void*>(kIatGetKeyboardState));
+         reinterpret_cast<void*>(iat));
   state = 1;
   return true;
 }

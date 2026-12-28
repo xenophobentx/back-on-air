@@ -146,7 +146,7 @@ inline float RdF(uintptr_t va) {
 }
 inline void WrF(uintptr_t va, float f) { memcpy(reinterpret_cast<void*>(va), &f, 4); }
 
-bool Sig(uintptr_t va, const uint8_t* b, size_t n) { return Readable(va, n) && memcmp(reinterpret_cast<const void*>(va), b, n) == 0; }
+bool Sig(uintptr_t va, const uint8_t* b, size_t n) { return Readable(ss_addr(va), n) && ss_sig_match(va, b, n); }
 
 // Swaps one aligned word in read-only memory (a vtable slot). Returns false when the page cannot be made writable.
 bool SwapWord(uintptr_t at, uint32_t value) {
@@ -246,7 +246,7 @@ void ReadSettings() {
 
 // The back buffer's size, from the renderer (0 when not there yet).
 bool BackBuffer(int& w, int& h) {
-  uintptr_t r = Rd(kRenderer);
+  uintptr_t r = Rd(ss_addr(kRenderer));
   if (!r || !Readable(r + kRendererBufW, 8)) return false;
   w = static_cast<int>(Rd(r + kRendererBufW));
   h = static_cast<int>(Rd(r + kRendererBufH));
@@ -309,7 +309,7 @@ bool CheckCameraCode() {
   // 0x794B60: the copy into the manager: camera = manager + 0x68 + view * 0x2F4
   static const uint8_t copy[] = {0x8B, 0x44, 0x24, 0x04, 0x69, 0xC0, 0xF4, 0x02, 0x00, 0x00, 0x56, 0x8D, 0x74, 0x08, 0x68};
   g_cam_ok = Sig(kCamBuild, build, sizeof build) && Sig(kCamPublish, publish, sizeof publish) && Sig(0x794370, aspect, sizeof aspect) &&
-             Sig(0x4B8EF8, setup, sizeof setup) && Sig(0x794B60, copy, sizeof copy) && Rd(kShapeConst) == kShapeConstOrig;
+             Sig(0x4B8EF8, setup, sizeof setup) && Sig(0x794B60, copy, sizeof copy) && Rd(ss_addr(kShapeConst)) == kShapeConstOrig;
   if (!g_cam_ok) ss_log("[aspect] the camera code is not the known build; the scene's field of view is left as the game makes it");
   return g_cam_ok;
 }
@@ -320,12 +320,13 @@ double g_fov_k = 1;  // the fov factor tan(fov'/2) / tan(fov/2) of the last came
 uint32_t g_shape_writes = 0;
 
 void SetShape(float v) {
+  const uintptr_t sc = ss_addr(kShapeConst);
   const uint32_t want = v > 0 ? [](float f) { uint32_t u; memcpy(&u, &f, 4); return u; }(v) : kShapeConstOrig;
-  if (Rd(kShapeConst) == want) {
+  if (Rd(sc) == want) {
     g_shape = v;
     return;
   }
-  if (!SwapWord(kShapeConst, want)) {
+  if (!SwapWord(sc, want)) {
     static bool said = false;
     if (!said) ss_log("[aspect] cannot write the 16/9 constant (error %lu); the scene is widened after the update only", GetLastError());
     said = true;
@@ -334,7 +335,7 @@ void SetShape(float v) {
   }
   g_shape = v;
   if (g_shape_writes++ < 4)
-    ss_log("[aspect] camera setup shape %.4f (0x%08X at %p)%s", v > 0 ? v : kConsole, want, reinterpret_cast<void*>(kShapeConst),
+    ss_log("[aspect] camera setup shape %.4f (0x%08X at %p)%s", v > 0 ? v : kConsole, want, reinterpret_cast<void*>(sc),
            v > 0 ? ": the game builds and culls the widened scene itself" : ": the game's own 16/9");
 }
 
@@ -351,11 +352,11 @@ void FixCameras() {
   // The shape the cameras of this update were built with (16/9, or ours).
   float C;
   {
-    const uint32_t u = Rd(kShapeConst);
+    const uint32_t u = Rd(ss_addr(kShapeConst));
     memcpy(&C, &u, 4);
     if (!(C > 1.0f && C < 20.0f)) C = float(kConsole);
   }
-  const uintptr_t mgr = Rd(kViewMgr);
+  const uintptr_t mgr = Rd(ss_addr(kViewMgr));
   if (!mgr || !Readable(mgr, kViewCams + 2 * kCamSize)) return;
   const uint32_t views = Rd(mgr + 8) == 1 ? 1 : Rd(mgr);
   if (views < 1 || views > 2) return;
@@ -391,8 +392,8 @@ void FixCameras() {
       WrF(cam, nw);
       WrF(cam + 4, nh);
       *reinterpret_cast<volatile uint8_t*>(cam + kCamDirty) = 1;
-      reinterpret_cast<CamFn>(kCamBuild)(reinterpret_cast<void*>(cam));
-      reinterpret_cast<CamFn>(kCamPublish)(reinterpret_cast<void*>(cam));
+      reinterpret_cast<CamFn>(ss_addr(kCamBuild))(reinterpret_cast<void*>(cam));
+      reinterpret_cast<CamFn>(ss_addr(kCamPublish))(reinterpret_cast<void*>(cam));
     }
     if (g_cam_fixes++ == 0)
       ss_log("[aspect] first camera widened: view %u, buffer %dx%d, screen %.3f, built with shape %.4f, window %.4f x %.4f -> %.4f x %.4f%s "
@@ -423,7 +424,7 @@ long ENTRY_STD BeginSceneHook(void* dev) {
 }
 
 void InstallBeginSceneHook() {
-  uintptr_t r = Rd(kRenderer);
+  uintptr_t r = Rd(ss_addr(kRenderer));
   if (!r || !Readable(r + kRendererDevice, 4)) return;
   uintptr_t dev = Rd(r + kRendererDevice);
   if (!dev || !Readable(dev, 4)) return;
@@ -497,7 +498,7 @@ std::string MovieUrl(void* movie) {
   const uintptr_t m = reinterpret_cast<uintptr_t>(movie);
   if (!Readable(m + kMovieDef, 4)) return "";
   const uintptr_t def = Rd(m + kMovieDef);
-  if (!def || !Readable(def, 0x20) || Rd(def) != kMovieDefVt) return "";
+  if (!def || !Readable(def, 0x20) || Rd(def) != ss_addr(kMovieDefVt)) return "";
   uintptr_t p = Rd(def + 0x1C);
   if (!p || !Readable(p + 0x10, 4)) return "";
   p = Rd(p + 0x10);
@@ -535,7 +536,7 @@ bool Pillarbox(const std::string& url) {
 void BlackStrips(const GViewport& box) {
   int bw = 0, bh = 0;
   if (!BackBuffer(bw, bh) || box.w >= bw || box.w <= 0) return;
-  const uintptr_t r = Rd(kRenderer);
+  const uintptr_t r = Rd(ss_addr(kRenderer));
   if (!r || !Readable(r + kRendererDevice, 4)) return;
   IDirect3DDevice9* dev = reinterpret_cast<IDirect3DDevice9*>(Rd(r + kRendererDevice));
   if (!dev) return;
@@ -589,7 +590,7 @@ bool Box(const GViewport& in, GViewport& out) {
 }
 
 void ENTRY_THIS SetViewportHook(void* movie, const GViewport* vp) {
-  const SetViewportFn orig = reinterpret_cast<SetViewportFn>(kOrigSetViewport);
+  const SetViewportFn orig = reinterpret_cast<SetViewportFn>(ss_addr(kOrigSetViewport));
   if (!vp || !g_ui_on) return orig(movie, vp);
   GViewport out = *vp;
   bool log = false;
@@ -645,7 +646,7 @@ void ENTRY_THIS SetViewportHook(void* movie, const GViewport* vp) {
 // Two local players side by side: the viewport manager has two views and no forced single view (+8 = -1), the case in
 // which 0x794370 halves the screen's shape for each view.
 bool SplitScreen() {
-  const uintptr_t mgr = Rd(kViewMgr);
+  const uintptr_t mgr = Rd(ss_addr(kViewMgr));
   return mgr && Readable(mgr, 12) && Rd(mgr) == 2 && Rd(mgr + 8) == 0xFFFFFFFFu;
 }
 
@@ -673,10 +674,10 @@ bool DisplayHalves(void* movie, const GViewport& in, const GViewport& out) {
     v[p].sh = sc.h;
     v[p].flags |= kUseScissor;
   }
-  const SetViewportFn set = reinterpret_cast<SetViewportFn>(kOrigSetViewport);
+  const SetViewportFn set = reinterpret_cast<SetViewportFn>(ss_addr(kOrigSetViewport));
   for (int p = 0; p < 2; ++p) {
     set(movie, &v[p]);
-    reinterpret_cast<DisplayFn>(kOrigDisplay)(movie);
+    reinterpret_cast<DisplayFn>(ss_addr(kOrigDisplay))(movie);
   }
   set(movie, &out);
   if (g_split_logged < 4) {
@@ -708,7 +709,7 @@ void ENTRY_THIS DisplayHook(void* movie) {
     LeaveCriticalSection(&g_cs);
     if (halves && DisplayHalves(movie, in, out)) return;
   }
-  reinterpret_cast<DisplayFn>(kOrigDisplay)(movie);
+  reinterpret_cast<DisplayFn>(ss_addr(kOrigDisplay))(movie);
   if (g_ui_on && movie) {
     GViewport box;
     bool bars = false;
@@ -728,25 +729,29 @@ bool g_ui_hooked = false, g_ui_failed = false;
 // 0x982410), then swaps the two words.
 void InstallUiHooks() {
   if (g_ui_hooked || g_ui_failed) return;
-  if (!Readable(kMovieVt, 0x80) || Rd(kMovieVt + 0x54) != 0x9823F0 || Rd(kMovieVt + 0x58) != 0x982410) return;
+  const uintptr_t mvt = ss_addr(kMovieVt);
+  const uintptr_t slot_sv = mvt + 0x50, slot_dp = mvt + 0x7C;
+  const uint32_t orig_sv = static_cast<uint32_t>(ss_addr(kOrigSetViewport));
+  const uint32_t orig_dp = static_cast<uint32_t>(ss_addr(kOrigDisplay));
+  if (!Readable(mvt, 0x80) || Rd(mvt + 0x54) != ss_addr(0x9823F0) || Rd(mvt + 0x58) != ss_addr(0x982410)) return;
   const uint32_t sv = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&SetViewportHook));
   const uint32_t dp = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&DisplayHook));
-  const uint32_t cur_sv = Rd(kSlotSetViewport), cur_dp = Rd(kSlotDisplay);
-  if ((cur_sv != kOrigSetViewport && cur_sv != sv) || (cur_dp != kOrigDisplay && cur_dp != dp)) {
+  const uint32_t cur_sv = Rd(slot_sv), cur_dp = Rd(slot_dp);
+  if ((cur_sv != orig_sv && cur_sv != sv) || (cur_dp != orig_dp && cur_dp != dp)) {
     ss_log("[aspect] the movie vtable's SetViewport / Display slots hold %08x / %08x, not the known build's; interface left stretched", cur_sv,
            cur_dp);
     g_ui_failed = true;
     return;
   }
-  if (!SwapWord(kSlotSetViewport, sv) || !SwapWord(kSlotDisplay, dp)) {
+  if (!SwapWord(slot_sv, sv) || !SwapWord(slot_dp, dp)) {
     ss_log("[aspect] cannot write the movie vtable (error %lu); interface left stretched", GetLastError());
-    SwapWord(kSlotSetViewport, kOrigSetViewport);
+    SwapWord(slot_sv, orig_sv);
     g_ui_failed = true;
     return;
   }
   g_ui_hooked = true;
-  ss_log("[aspect] movie SetViewport (%p) and Display (%p) wrapped: the interface in a %.3f box", reinterpret_cast<void*>(kSlotSetViewport),
-         reinterpret_cast<void*>(kSlotDisplay), g_hud);
+  ss_log("[aspect] movie SetViewport (%p) and Display (%p) wrapped: the interface in a %.3f box", reinterpret_cast<void*>(slot_sv),
+         reinterpret_cast<void*>(slot_dp), g_hud);
 }
 
 // ================================================================================================ engine values
@@ -782,14 +787,15 @@ void EngineValues(double a) {
   const bool wide = a > 0 && aspectcore::Wider(a);
   const float k = aspectcore::TagScale(wide ? a : 0);
   for (Tweak& t : g_tweaks) {
+    const uintptr_t va = ss_addr(t.va), name_va = ss_addr(t.name_va);
     if (t.state < 0) {
       if (!wide) continue;  // nothing is checked or touched until a wider screen asks
       const size_t n = strlen(t.name) + 1;
-      t.state = Readable(t.name_va, n) && memcmp(reinterpret_cast<const void*>(t.name_va), t.name, n) == 0 && Readable(t.va, 4) &&
-                        Rd(t.va) == t.stock
+      t.state = Readable(name_va, n) && memcmp(reinterpret_cast<const void*>(name_va), t.name, n) == 0 && Readable(va, 4) &&
+                        Rd(va) == t.stock
                     ? 1
                     : 0;
-      if (!t.state) ss_log("[aspect] tweakable %s at %p is not the known build's; left as it is", t.name, reinterpret_cast<void*>(t.va));
+      if (!t.state) ss_log("[aspect] tweakable %s at %p is not the known build's; left as it is", t.name, reinterpret_cast<void*>(va));
     }
     if (t.state != 1) continue;
     uint32_t want = t.stock;
@@ -801,14 +807,14 @@ void EngineValues(double a) {
       }
       memcpy(&want, &f, 4);
     }
-    const uint32_t cur = Rd(t.va);
+    const uint32_t cur = Rd(va);
     if (cur == want) continue;
     if (cur != t.stock && cur != t.written) {
       ss_log("[aspect] tweakable %s was changed by something else (0x%08X); left as it is", t.name, cur);
       t.state = 0;
       continue;
     }
-    *reinterpret_cast<volatile uint32_t*>(t.va) = want;
+    *reinterpret_cast<volatile uint32_t*>(va) = want;
     t.written = want;
     float f;
     memcpy(&f, &want, 4);
