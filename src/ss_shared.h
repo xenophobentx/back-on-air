@@ -86,6 +86,19 @@ bool ss_game_keyboard_hook();            // menu.cpp: the game's GetKeyboardStat
 void ss_kbhook_start();                  // kbhook.cpp: game_key_hook, the game's system-wide keyboard hook left out (#7)
 void ss_lodfade_present();                // lodfade.cpp: from the present hook, before the frame is shown
 void ss_aspect_after_update();            // aspect.cpp: widens the cameras the update just made
+void ss_freecam_start();                  // freecam.cpp: free camera / photo mode
+void ss_freecam_before_update();          // freecam.cpp: feeds race_cam_out before 0x4B8DD0 / 0x4B1C20 frustum culling
+void ss_freecam_on_camctl();              // freecam.cpp: re-applies race_cam_out right after cCameraController::Update
+void ss_freecam_after_update();           // freecam.cpp: overrides the scene camera after update/aspect, before postfx
+void ss_freecam_present(void* device);    // freecam.cpp: input polling and F1-style side hints overlay
+void ss_freecam_before_reset();           // freecam.cpp: frees default-pool font objects before device Reset
+bool ss_freecam_active();                 // freecam.cpp: true while freecam is enabled
+bool ss_freecam_capturing();              // freecam.cpp: true while full keyboard is captured by camera
+bool ss_freecam_capturing_mouse();        // freecam.cpp: true while mouse drives the camera (CAMERA and CAR+CAM)
+void ss_freecam_filter_keys(unsigned char* state); // freecam.cpp: masks camera-only keys in CAR+CAM / LOCKED / Esc latch
+bool ss_freecam_paused();                 // freecam.cpp: true while world update is paused (SP only)
+float ss_freecam_timescale();             // freecam.cpp: slow-motion factor (1.0, 0.5, 0.2, 0.1, 0.05; 1.0 in MP)
+bool ss_menu_open();                      // menu.cpp: true while the F1 settings overlay is open
 void ss_postfx_after_update();            // postfx.cpp: after the update (and aspect's), TAA's camera jitter
 int ss_postfx_taa_frame();                // postfx.cpp: this frame is drawn jittered for TAA: the jitter's frame number, else -1
 // hdr.cpp: HDR output (hdr, hdr_ready; nothing at all when both are off). docs/plan-hdr.md.

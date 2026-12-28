@@ -135,6 +135,8 @@ typedef long(__stdcall* PfnUpdate)(void* self);
 typedef long(__stdcall* PfnGetCategory)(void* self, const char* name, void** cat);
 typedef long(__stdcall* PfnSetVolume)(void* self, float v);
 typedef long(__stdcall* PfnGetVolume)(void* self, float* v);
+typedef long(__stdcall* PfnCgSetPaused)(void* self, bool paused);
+typedef long(__stdcall* PfnCgGetPaused)(void* self, bool* paused);
 typedef long(__stdcall* PfnCatInfo)(void* self, int* index, char** name);
 typedef long(__stdcall* PfnCatNum)(void* self, int* n);
 typedef long(__stdcall* PfnCatByIndex)(void* self, int i, void** cat);
@@ -147,6 +149,8 @@ PfnUpdate g_orig_update = nullptr;
 PfnGetCategory g_orig_get_category = nullptr;
 PfnSetVolume g_cg_set = nullptr;  // fmodex.dll ChannelGroup::setVolume / getVolume, through the trampolines
 PfnGetVolume g_cg_get = nullptr;
+PfnCgSetPaused g_cg_set_paused = nullptr;  // fmodex.dll ChannelGroup::setPaused / getPaused (audio thread only)
+PfnCgGetPaused g_cg_get_paused = nullptr;
 PfnCatInfo g_cat_info = nullptr;
 PfnCatNum g_cat_num = nullptr;
 PfnCatByIndex g_cat_by_index = nullptr;
@@ -1233,8 +1237,76 @@ void AttachMeters(void* event_system) {
 
 void MlPoll();  // audio_music_log: the event started last is watched
 
+// Audio-thread pause for Freecam world pause: pauses each direct child category under "master" that is not already
+// paused (leaving "master" itself unpaused and preserving categories the game already paused), then resumes only the
+// channel groups we paused once world pause ends.
+void* g_fc_paused_cgs[kMaxCats];
+int g_fc_paused_count = 0;
+
+void SyncFreecamAudioPause(void* es) {
+  if (!es || !g_orig_get_category || !g_cat_num || !g_cat_by_index || !g_cat_group || !g_cg_set_paused || !g_cg_get_paused)
+    return;
+  const bool want_pause = ss_freecam_paused();
+  if (!want_pause && g_fc_paused_count == 0) return;
+
+  void* master = nullptr;
+  if (g_orig_get_category(es, "master", &master) != 0 || !master) {
+    if (!want_pause) g_fc_paused_count = 0;
+    return;
+  }
+  int n = 0;
+  if (g_cat_num(master, &n) != 0 || n <= 0) {
+    if (!want_pause) g_fc_paused_count = 0;
+    return;
+  }
+  if (n > kMaxCats) n = kMaxCats;
+
+  void* live_cgs[kMaxCats];
+  int live_n = 0;
+  for (int i = 0; i < n; ++i) {
+    void* cat = nullptr;
+    if (g_cat_by_index(master, i, &cat) != 0 || !cat) continue;
+    int idx = 0;
+    char* name = nullptr;
+    if (g_cat_info && g_cat_info(cat, &idx, &name) == 0 && name && _stricmp(name, "music") == 0) continue;
+    void* cg = nullptr;
+    if (g_cat_group(cat, &cg) != 0 || !cg) continue;
+    live_cgs[live_n++] = cg;
+  }
+
+  if (want_pause) {
+    for (int i = 0; i < live_n; ++i) {
+      void* cg = live_cgs[i];
+      bool paused = false;
+      if (g_cg_get_paused(cg, &paused) != 0 || paused) continue;
+      if (g_cg_set_paused(cg, true) == 0) {
+        bool seen = false;
+        for (int j = 0; j < g_fc_paused_count; ++j)
+          if (g_fc_paused_cgs[j] == cg) {
+            seen = true;
+            break;
+          }
+        if (!seen && g_fc_paused_count < kMaxCats) g_fc_paused_cgs[g_fc_paused_count++] = cg;
+      }
+    }
+  } else {
+    for (int j = 0; j < g_fc_paused_count; ++j) {
+      void* cg = g_fc_paused_cgs[j];
+      bool alive = false;
+      for (int i = 0; i < live_n; ++i)
+        if (live_cgs[i] == cg) {
+          alive = true;
+          break;
+        }
+      if (alive) g_cg_set_paused(cg, false);
+    }
+    g_fc_paused_count = 0;
+  }
+}
+
 HOOK long HkUpdate(void* self) {
   g_event_system = self;
+  SyncFreecamAudioPause(self);
   long r = g_orig_update(self);
   if (g_music_log_cg) MlPoll();
   LONG n = InterlockedIncrement(&g_update_count);
@@ -2770,6 +2842,8 @@ bool PrepareMixer(HMODULE ev) {
   if (fx) {
     g_fx_set = (void*)GetProcAddress(fx, "?setVolume@ChannelGroup@FMOD@@QAG?AW4FMOD_RESULT@@M@Z");
     g_fx_get = (void*)GetProcAddress(fx, "?getVolume@ChannelGroup@FMOD@@QAG?AW4FMOD_RESULT@@PAM@Z");
+    g_cg_set_paused = Export<PfnCgSetPaused>(fx, "?setPaused@ChannelGroup@FMOD@@QAG?AW4FMOD_RESULT@@_N@Z");
+    g_cg_get_paused = Export<PfnCgGetPaused>(fx, "?getPaused@ChannelGroup@FMOD@@QAG?AW4FMOD_RESULT@@PA_N@Z");
   }
   if (!fn_up || !g_orig_get_category || !g_cat_info || !g_cat_num || !g_cat_by_index || !g_cat_parent || !g_cat_group ||
       !g_fx_set || !g_fx_get) {

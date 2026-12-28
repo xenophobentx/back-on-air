@@ -406,6 +406,7 @@ HRESULT WINAPI HookReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
   const int before = g_track ? AliveCount() : 0;
   ss_hdr_before_reset(dev);  // the HDR passes' default-pool objects (hdr.cpp)
   ss_glyphs_before_reset();  // glyphs.cpp lets go of the default-pool prompt textures it holds
+  ss_freecam_before_reset(); // freecam.cpp lets go of its default-pool font objects
   const bool other_format = g_bb_format != D3DFMT_UNKNOWN && pp->BackBufferFormat != g_bb_format;
   HRESULT hr = g_test_refuse == 2 && other_format ? D3DERR_INVALIDCALL : o_reset(dev, &mine);
   if (FAILED(hr) && other_format) {

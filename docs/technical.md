@@ -897,6 +897,32 @@ they say RESTART NEEDED too. `frame_pacing` (SCREEN SYNC), `fps`, `aspect`, `hud
 Rows come from a registry (`src/menu.h`: `ss_menu_register`) other parts add to; the key table in `src/menu.cpp`
 (`kKeys`: key, level, page, label, help) decides where and how each is shown. Log lines `[menu]`.
 
+### Freecam / Photo Mode (`src/freecam.cpp`, `src/freecam_core.h`)
+
+Pressing `F9` during a race (`ss_game_state == 5`) enables free camera flight; `F9` or `Esc` exits (with `VK_ESCAPE`
+latched until released so the game's pause menu does not open).
+
+* **Camera override:** `cChaseCamera` (`0xC5AE64` -> `0xA89240`) and `cBumperCamera` (`0xC5B1F0` -> `0xA8D9A0`)
+  vtable slot 5 updates in `.rdata` are wrapped via `ss_write_word`. Each tick restores the saved `cGameCameraState`
+  (`0x68` bytes at `[camera+4]`) before calling the original update so the background chase camera keeps tracking the
+  car, then writes the freecam pose (`+0x04` Pos, `+0x14`/`+0x24`/`+0x34` Left/Up/Forward in the engine's right-handed
+  world), frozen base FOV scaled by user zoom (`+0x44`/`+0x48`, suppressing speed-dependent FOV widening), and native
+  near-plane override (`+0x60 = 1`, `+0x64 = 0.20` m) before `0x4B8DD0` builds the render camera, frustum culling
+  (`0x4B1C20`), dynamic car visibility, and sun shadow cascades. For non-race cameras (track intro, crash/takedown
+  cameras, finish) a fallback writes the same `cGameCameraState` directly into the director's output buffer
+  `[[ctrl+0x14]+0x2C]+0x43C` (and syncs `ctrl+0x1A64C` for streaming). Car-driven screen-space motion blur is
+  suppressed in `src/picture.cpp` while freecam is active.
+* **World pause and slow motion:** `P` pauses the race world using `HalfStepUpdate` at `1e-5` time scale (keeping the
+  render/present loop running at full frame rate), and `[` / `]` step through `1x`, `1/2`, `1/5`, `1/10`, `1/20`
+  multiplied onto the existing HFR/takedown scale in `src/patch.cpp`. Both pause and slow motion are automatically
+  locked out in multiplayer (`[0xD64E18]+8` is 2 or 3).
+* **Input modes (`Tab`) and HUD:** cycles `CAMERA` (`WASD` + `Space`/`C` + mouse; full keyboard quieted, 3D car HUD
+  tweaks `0xD1BC94`/`0xD1BC9C` and 2D bumper-cam dial layers `0x40`/`0x44` (`DialsInfo.gfx` / `DialsPower.gfx`) hidden
+  via `GFxMovieRoot::SetVisible`), `CAR + CAM` (car drives normally while mouse + LMB/RMB + `IJKL`/`O`/`U`/`7`-`0` drive
+  the camera with only that key island masked), and `CAR (LOCKED)` (tripod mode). `M` cycles frame-rate-independent
+  exponential smoothing (`OFF` / `SOFT` / `CINEMA`, `1 - exp(-k * dt)`), and `H` hides only the F1-styled side hints panel. Pure math and state
+  are tested on the host by `make freecamtest`. Log lines `[freecam]`.
+
 ### Picture shape and field of view (`aspect`, `hud_width`, `fov`; `src/aspect.cpp`)
 
 What the PC build does: for every view the in-game camera setup (0x4B8DD0) makes the view window width

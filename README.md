@@ -55,7 +55,8 @@ What it does:
   connected later work too. Dead zones, vibration strength, and button icons for your pad (Xbox, PlayStation,
   Nintendo, Steam Deck, keyboard).
 * Comfort: skip the intro movies and Press Start, keep playing when the window loses focus, automatic save
-  backups.
+  backups, in-race Freecam / Photo Mode (`F9`) with smooth camera, world pause, slow motion (`1/2` to `1/20`),
+  Dutch angle, zoom and side controls overlay.
 * Pre-compile: no stutter in the first race on a track (Windows with DXVK).
 
 It is made for Steam build 385319 of the game.
@@ -568,6 +569,11 @@ Controllers
 Comfort
 
 * PC SETTINGS overlay in the game (F1, hold Back / View, or Y on the Options screen).
+* Freecam / Photo Mode in races (`F9` to toggle, `Esc` to exit): free flight, smooth acceleration/inertia
+  (`M`: `OFF` / `SOFT` / `CINEMA`), Dutch angle (`Q`/`E`), zoom (`Z`/`X`), world pause (`P`) and slow motion
+  (`[`/`]`: `1/2`, `1/5`, `1/10`, `1/20`; pause and slow motion are locked in multiplayer), three input modes
+  (`Tab`: `CAMERA`, simultaneous `CAR + CAM` with mouse buttons + `IJKL`/`O`/`U`/`7`-`0`, and `CAR (LOCKED)` tripod),
+  and a hideable side hints panel (`H`).
 * Skip the intro movies and Press Start.
 * Automatic save backups.
 * Install and uninstall scripts for Windows and Linux / Steam Deck.
@@ -591,8 +597,9 @@ and the particle distances used by `visibility_lists` and `draw_distance` came f
 scenery and power-play switches we had found). The addresses behind the unlocks came from it too: the game's four
 "all unlocked" menu switches, the PC cheat-code switches, the achievement object and the game's own debug unlock
 path. Thanks to MR-KOKOS, whose ultrawide work (Glimpse-Fix pull request #9, issue #6) pointed us to the player tag
-sizes, the engine's letterbox amount and the layout of the split-screen HUD. We used these findings only; no code
-was copied. See `docs/technical.md`.
+sizes, the engine's letterbox amount and the layout of the split-screen HUD. The `cChaseCamera` / `cBumperCamera`
+update slots and `cGameCameraState` FOV / near-plane offsets used by Freecam also came from reading Glimpse-Fix.
+We used these findings only; no code was copied. See `docs/technical.md`.
 
 Back on Air is an unofficial fan project, not affiliated with or endorsed by Disney or Black Rock Studio. You need
 your own copy of the game.
