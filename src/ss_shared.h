@@ -144,6 +144,11 @@ void ss_glyphs_before_reset();            // from display.cpp's Reset wrap: the 
 bool ss_shadowres_wanted();               // display.cpp hooks CreateDevice for it
 void ss_shadowres_device(void* device);   // from display.cpp's CreateDevice wrap, before the game has the device
 void ss_shadowres_after_reset();          // from display.cpp's Reset wrap, after a Reset that worked
+// hudres.cpp: hud_resolution, auto / 2x / 4x 3D car HUD cards (512x288 / 256x128) and 3D player names (512x256).
+bool ss_hudres_wanted();                  // display.cpp / aspect.cpp hook for it
+int ss_hudres_scale_for(unsigned base_w, unsigned base_h);  // aspect.cpp: Scaleform GViewport scale for a HUD target
+void ss_hudres_device(void* device, unsigned bb_w, unsigned bb_h);  // from display.cpp's CreateDevice wrap
+void ss_hudres_after_reset(unsigned bb_w, unsigned bb_h);           // from display.cpp's Reset wrap, after Reset worked
 // pipewarm.cpp: pipeline_warmup (SSPC-35): DXVK's graphics pipelines of a level made at its load screen.
 bool ss_pipewarm_wanted();                // display.cpp hooks CreateDevice for it
 void ss_pipewarm_start();                 // patch.cpp at start, after env.*: DXVK_CONFIG numCompilerThreads with pre-compile on

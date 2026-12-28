@@ -212,6 +212,7 @@ then, set `hdr = false` for a normal picture.
 | `visibility_lists` | `game` | `off` (BY DISTANCE): things hidden behind buildings are drawn too, so less pops in when you turn a corner. Costs frame time and streaming memory; keep `game` on the Steam Deck. Restart. |
 | `shadow_distance` | `console` | How far sun shadows reach: `console`, `1.5`, `2`. |
 | `shadow_resolution` | `console` | Sun shadow detail: `console` (1024), `2048`, `4096` (desktop GPUs). Restart. |
+| `hud_resolution` | `game` | 3D car HUD and 3D player names detail: `game` (1x, 512x288 / 512x256), `2x`, `4x`, `auto` (2x up to 1080p, 4x above 1080p / split screen). Restart. |
 | `shadow_smoothing` | `high` | Hides the hard line where shadow detail changes: `off`, `on`, `high`. |
 | `shadow_softness` | `console` | Shadow edge width: `0.75`, `console`, `1.25`, `1.5`. |
 | `lod_smoothing` | `on` | Objects fade in instead of popping in: `off`, `on`, `high`. |

@@ -323,6 +323,11 @@ shadow_distance = console
 # Split screen keeps 1024. Needs a restart. (SS_SHADOW_RESOLUTION)
 shadow_resolution = console
 
+# 3D car HUD and 3D player names detail (overlay: GRAPHICS > 3D HUD DETAIL): game = the game's 512x288 / 512x256
+# render targets; 2x / 4x = scales them 2 / 4 times; auto = 2x up to 1080p, 4x above 1080p and in split screen.
+# Needs a restart. Default game. (SS_HUD_RESOLUTION)
+hud_resolution = game
+
 # The sun shadow's hand-over between its cascades (the port's SHADOW SMOOTHING): off = the game's hard line where the
 # sharp near cascade turns into the coarser next one (25 to 35 m ahead of the camera, so it runs along in front of the
 # car and shadows change their look as it crosses them); on / high = a dithered band of 25 % / 40 % of each split

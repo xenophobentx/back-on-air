@@ -203,6 +203,9 @@ const KeyInfo kKeys[] = {
      "By distance: things behind buildings are drawn too, so less pops in. Costs frame time."},
     {"shadow_distance", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SHADOW DISTANCE", "How far away shadows are drawn."},
     {"shadow_resolution", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SHADOW DETAIL", "Sharper shadows. 4096 is for desktop graphics cards."},
+    {"hud_resolution", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "3D HUD DETAIL",
+     "Higher resolution for the 3D powerbar, position and lap cards behind the car, and 3D player names. Auto picks "
+     "2x at 1080p and 4x above 1080p or in split screen."},
     {"shadow_smoothing", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SHADOW BLENDING",
      "Hides the line in front of the car where sharp shadows turn into soft ones."},
     {"lod_smoothing", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "POP-IN FADE", "Fades scenery in and out instead of letting it pop."},
@@ -445,6 +448,9 @@ void RegisterBuiltins() {
            false);
   Register(MenuChoiceRow("shadow_resolution", "SHADOW DETAIL", MENU_PAGE_GRAPHICS, MENU_RESTART, "console",
                          {{"console", "NORMAL (1024)"}, {"2048", "HIGH (2048)"}, {"4096", "ULTRA (4096)"}}, nullptr),
+           false);
+  Register(MenuChoiceRow("hud_resolution", "3D HUD DETAIL", MENU_PAGE_GRAPHICS, MENU_RESTART, "game",
+                         {{"game", "GAME (1X)"}, {"2x", "HIGH (2X)"}, {"4x", "ULTRA (4X)"}, {"auto", "AUTO"}}, nullptr),
            false);
   // Live only while shadowsmooth.cpp's SetPixelShader hook is in (on or high at start); else RESTART NEEDED.
   Register(MenuChoiceRow("shadow_smoothing", "SHADOW BLENDING", MENU_PAGE_GRAPHICS, MENU_LIVE, "high",
