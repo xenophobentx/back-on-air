@@ -268,6 +268,7 @@ then, set `hdr = false` for a normal picture.
 | `save_backups` | `10` | At every start, a copy of your saves goes into `save-backups\<date>` in the game folder. Keeps the newest N (0 = off). |
 | `options_prompt` | `true` | The PC SETTINGS (Y) button on the game's Options screen. |
 | `explosion_shake` | `game` | Camera shake from explosions and Power Plays: `game` (on), `off`. |
+| `screenshot_mode` | `all` | What `F11` saves as a lossless PNG into `screenshots\`: `all` (everything: 3D + HUD + overlays), `game` (without F1/patch overlays). |
 | `unlock_all` | `false` | Every event, track, game mode and car can be picked. See [Unlocks and decals](#unlocks-and-decals). |
 | `bonus_content` | `false` | The PC cheat-code extras: Expressway, Cobretti SlipStream, the retailer cars, the Euro livery pack. |
 | `pure_decal` | `false` | The decal for owning a save of the game Pure. |

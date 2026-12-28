@@ -1014,8 +1014,10 @@ long __stdcall PresentHook(void* dev, const void* a, const void* b, void* c, con
   ss_pipewarm_present(dev);  // pipewarm.cpp: pipeline_warmup's replay at the level load (before the overlay)
   ss_streampool_present();  // streampool.cpp: stream_pool's limit at a level load, the hold at 480 nodes
   ss_extras_present();  // extras.cpp: the unlock switches' bytes and the decal requests (data only)
+  ss_screenshot_before_overlay(dev);  // screenshot.cpp: F11 poll + game (no-overlay) capture
   ss_menu_present(dev);  // the settings overlay (menu.cpp): drawn over the finished picture while open
   ss_hdr_present(dev);   // HDR's output pass (hdr.cpp; hdr only), after the overlay; and the probe (hdr_probe only)
+  ss_screenshot_after_overlay(dev);   // screenshot.cpp: all (as-is) capture + brief saved toast
   ss_diag_present();     // diag.cpp: the first frame starts the [summary] block (one flag test after that)
   ss_testshot(dev);      // test aid, SS_SHOT_AT only: after the overlay, so a capture shows what the screen shows
   const bool sixty = g_mode == MODE_SIXTY && g_freq;
@@ -3536,6 +3538,7 @@ void ss_patch_start(HMODULE self) {
   ss_quality_start();
   ss_aspect_start();
   ss_ppicon_start();
+  ss_screenshot_start();
   ss_extras_start();  // extras.cpp: unlock_all, bonus_content, pure_decal (memory only, off online)
   ss_keyrepeat_start();
   ss_options_entry_start();

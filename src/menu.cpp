@@ -255,6 +255,8 @@ const KeyInfo kKeys[] = {
     {"boot_to_menu", LEVEL_PLAYER, MENU_PAGE_GAME, "SKIP PRESS START", "Goes straight to the main menu when the game starts."},
     {"explosion_shake", LEVEL_PLAYER, MENU_PAGE_GAME, "EXPLOSION CAMERA SHAKE",
      "The camera shakes when something explodes near you, such as a Power Play."},
+    {"screenshot_mode", LEVEL_PLAYER, MENU_PAGE_GAME, "SCREENSHOT (F11)",
+     "What F11 saves into screenshots\\: Everything (3D + HUD + overlays) or Game Only (without F1/patch overlays)."},
     {"save_backups", LEVEL_PLAYER, MENU_PAGE_GAME, "SAVE BACKUPS",
      "Copies your save at every start into the save-backups folder beside the game. This many copies are kept."},
     {"online_autologin", LEVEL_PLAYER, MENU_PAGE_GAME, "ONLINE SIGN-IN",
@@ -1115,6 +1117,7 @@ void ReleaseGfx() {
 
 HRESULT WINAPI ResetHook(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pp) {
   ReleaseGfx();  // a reset fails while state blocks or default-pool objects of ours are alive
+  ss_screenshot_before_reset();
   return g_reset_orig(dev, pp);
 }
 
@@ -1345,6 +1348,7 @@ void Layout(float W, float H) {
   else
     prompts = action ? "ENTER  OPEN      ESC  CLOSE      Q/E  PAGE" : "LEFT/RIGHT  CHANGE (SAVED AT ONCE)      ESC  CLOSE      Q/E  PAGE";
   AddText(g_gfx.small, prompts, x0 + pad, fy + 4 * u, inner, foot - 8 * u, mid | DT_LEFT, kGrey);
+  AddText(g_gfx.small, "F11  SCREENSHOT", x0 + pad, fy + 4 * u, inner, foot - 8 * u, mid | DT_RIGHT, kGrey);
 }
 
 struct Vtx {
@@ -1706,6 +1710,10 @@ void ss_menu_pad_state(int index, unsigned short buttons, float lx, float ly) {
 }
 
 bool ss_menu_capturing() { return g_open || g_latch; }
+
+void ss_menu_hook_reset(void* device) {
+  if (device) HookReset(static_cast<IDirect3DDevice9*>(device));
+}
 
 void ss_menu_request_open(const char* how) {
   if (g_open || g_failed) return;

@@ -46,6 +46,12 @@ void ss_frame_interval(unsigned interval);
 void ss_testshot_surface(void* device, void* surface, const char* name);  // test aid: one 8-bit target saved as <name>.bmp
 void ss_testshot_ask();                   // test aid: a back-buffer capture at the next present (key item "shot")
 void ss_testshot(void* device);           // test aid: SS_SHOT_AT back-buffer captures (testshot.cpp)
+// screenshot.cpp: F11 lossless PNG screenshot (screenshot_mode: all | game).
+void ss_screenshot_start();
+void ss_screenshot_before_overlay(void* device);              // patch.cpp Present: polls F11 and captures game
+void ss_screenshot_after_overlay(void* device);               // patch.cpp Present: captures all and draws saved toast
+void ss_screenshot_before_reset();                            // menu.cpp Reset: frees toast D3D9 resources
+void ss_menu_hook_reset(void* device);                        // menu.cpp: ensures device ResetHook is installed
 void ss_quality_start();                  // quality.cpp: anisotropy and detail rows, its own thread
 void ss_aspect_start();                   // aspect.cpp: picture shape and fov, starts its own thread
 void ss_options_entry_start();            // options_entry.cpp: the PC SETTINGS prompt on the game's Options screen (its own thread)

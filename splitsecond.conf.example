@@ -373,6 +373,11 @@ lens_flare = game
 # Camera only, online-safe. Changes at once from the menu. (SS_EXPLOSION_SHAKE)
 explosion_shake = game
 
+# In-game PNG screenshot on F11 (saved into screenshots\ beside the DLL; HDR10 back buffers are decoded to sRGB):
+# all = everything on screen (3D + game HUD + patch overlays); game = game only (without F1/patch overlays).
+# Live in GAME > SCREENSHOT (F11). Default all. (SS_SCREENSHOT_MODE)
+screenshot_mode = all
+
 # Scenery mesh changes (the port's LOD SMOOTHING): off = the game's one-frame switch between an object's simple and
 # full mesh (at the mid LOD distance, and when the full mesh has streamed in); on / high = both are drawn for half a
 # second / a second with an 8x8 screen-door dither, the new one taking over pixel by pixel; scenery that the game's
