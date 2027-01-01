@@ -1250,6 +1250,35 @@ declares, and then the game keeps its save in a separate folder (`<Documents>\Sp
 `dlc_save_profile = off`. Log lines `[overlay]`: the files the folder holds, the hooked import slots, each redirected
 file once, the track ids added.
 
+### Runtime texture override and universal offline pipeline (`texture_override`, `texture_pack`, `texture_dump`; `src/texoverride.cpp`, `tools/textures/texpipe.py`)
+
+`texture_override = on` hooks `IDirect3DDevice9` (`CreateTexture` slot 23, `UpdateTexture` slot 31, `SetTexture` slot 65),
+`IDirect3DTexture9` (`Release` slot 2, `LockRect` slot 19, `UnlockRect` slot 20) and `IDirect3DSurface9` (`LockRect` slot 13,
+`UnlockRect` slot 14) purely through D3D9 vtables (no `.text` patches; works on EN/RU/PL, native D3D9 and DXVK/Steam Deck).
+When the game writes mip 0 of a non-dynamic 2D texture (null rect or full-surface rect), `texoverride::HashMip0`
+(`src/texoverride_core.h`) computes a pitch-independent 64-bit FNV-1a hash of `(width, height, D3DFORMAT, tight mip0 rows)`.
+Matching `<16-hex-hash>[_name].dds` files in `texture_override_dir` (default `textures/`, root plus direct subfolders as
+named packs) are lazily uploaded on the render thread in `SetTexture` into `D3DPOOL_DEFAULT` through a short-lived
+`D3DPOOL_SYSTEMMEM` staging texture (`AddDirtyRect(nullptr)` + `UpdateTexture`) that is released immediately, keeping 32-bit
+process VA usage at 0 MB. When the game releases an original texture (often on a background unload thread at race end), its
+override is pushed to `g_release_queue` and released strictly on the render thread; all overrides are also released before
+`Device::Reset` and reloaded lazily on next `SetTexture`. Both `texture_override` (`OFF`/`ON`) and `texture_pack` (`ALL` or
+up to 15 subfolders in the menu, all subfolders merged into `ALL`, tracked via `g_pack_gen`) switch live in `F1 -> GRAPHICS`
+without restarting. `texture_dump = on` atomically writes each unique compressed 2D texture (`DXT1`/`DXT3`/`DXT4`/`DXT5`, `>= texture_dump_min_size` px) once to
+`texture-dump/<hash16>_<w>x<h>_<fmt>.dds` so streamed high-res textures from `*.stream.ark` are captured without Bink video
+(`A8`), font atlases, or dynamic `64x768` `A8R8G8B8` strips.
+
+`tools/textures/texpipe.py` (with `tools/textures/dxt_codec.py` and the optional native C++ extractor
+`tools/textures/arkdump.cpp`, documented in `tools/textures/README.md`) is the local offline pipeline: `dump-arks` tops up
+`<game>/texture-dump/` from all track and Power Play `.ark` archives (using `build/arkdump` if built); `run` streams
+each texture directly to `<game>/textures/<model>/` with atomic `.tmp -> .dds` writes (Ctrl+C safe, instant resume,
+multi-threaded in `--mode detail`, automatic CUDA OOM tile shrink in `--mode spandrel`), live table progress/ETA,
+auto-selected `MODEL_PRESETS` (`RealESRGAN_x4plus`, `4x-UltraSharpV2_Lite`, `4x-ClearRealityV1`), GPU-accelerated
+luma/detail preservation, automatic seamless tiling wrap-padding (`detect_tiling`), PCA-endpoint DXT1/DXT5 encoding,
+linear-light (gamma-correct) mipmaps, and gentle cutout Alpha Coverage Preservation (`1.6x` dense fences, `2.2x` thin
+meshes). Multi-step `extract` / `process` / `pack` commands remain available for custom AI workflows (`--custom-dir`).
+No copyrighted game assets are distributed.
+
 ## Motion blur and picture switches (`src/picture.cpp`)
 
 `motion_blur = console` (default) multiplies the camera's blur amount (`[[this+0x14]+0x14]`) by the update rate / 30

@@ -323,6 +323,21 @@ shadow_distance = console
 # Split screen keeps 1024. Needs a restart. (SS_SHADOW_RESOLUTION)
 shadow_resolution = console
 
+# Runtime custom texture replacement (loads `<16-hex-hash>[_name].dds` from texture_override_dir into GPU VRAM /
+# D3DPOOL_DEFAULT so 32-bit process VA is untouched). Use tools/textures/texpipe.py (see tools/textures/README.md) to
+# build packs locally from your own game install. Toggles live in F1 -> GRAPHICS once enabled at start.
+# (SS_TEXTURE_OVERRIDE, SS_TEXTURE_OVERRIDE_DIR, SS_TEXTURE_PACK)
+texture_override = off
+# texture_override_dir = textures
+# Active subfolder inside texture_override_dir ("all" or a subfolder name). Switches live in F1 -> GRAPHICS.
+# texture_pack = all
+
+# Dump loaded compressed 2D game textures (DXT1-DXT5, >= texture_dump_min_size px) to
+# texture-dump/<hash>_<w>x<h>_<fmt>.dds once per hash for capturing streamed track textures.
+# (SS_TEXTURE_DUMP, SS_TEXTURE_DUMP_MIN_SIZE)
+texture_dump = off
+# texture_dump_min_size = 64
+
 # The sun shadow's hand-over between its cascades (the port's SHADOW SMOOTHING): off = the game's hard line where the
 # sharp near cascade turns into the coarser next one (25 to 35 m ahead of the camera, so it runs along in front of the
 # car and shadows change their look as it crosses them); on / high = a dithered band of 25 % / 40 % of each split

@@ -1,2 +1,4 @@
 build/
 context/
+__pycache__/
+*.pyc

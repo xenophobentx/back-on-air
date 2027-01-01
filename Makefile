@@ -14,7 +14,7 @@ dist: build/dinput8.dll
 installtest:
 	sh tools/dist/test-install.sh build/installtest/sh
 	sh tools/dist/test-install-ps1.sh build/installtest/ps1
-.PHONY: all clean dist installtest arkscantest onlinetest tunneltest keyrepeattest padsplittest blurtest aspecttest extrastest
+.PHONY: all clean dist installtest arkscantest onlinetest tunneltest keyrepeattest padsplittest blurtest aspecttest extrastest texoverridetest arkdump arkdump-win
 clean:
 	rm -rf build
 glyphtest: build/glyphtest
@@ -69,3 +69,16 @@ extrastest: build/extrastest
 build/extrastest: test/extrastest.cpp src/extras_core.h
 	mkdir -p build
 	c++ -std=c++17 -O2 -Wall -Wextra -o $@ test/extrastest.cpp
+texoverridetest: build/texoverridetest
+	./build/texoverridetest
+build/texoverridetest: test/texoverridetest.cpp src/texoverride_core.h
+	mkdir -p build
+	c++ -std=c++17 -O2 -Wall -Wextra -o $@ test/texoverridetest.cpp
+arkdump: build/arkdump
+build/arkdump: tools/textures/arkdump.cpp src/arkscan.cpp src/arkscan.h src/texoverride_core.h
+	mkdir -p build
+	c++ -std=c++17 -O2 -Wall -Wextra -o $@ tools/textures/arkdump.cpp src/arkscan.cpp
+arkdump-win: build/arkdump.exe
+build/arkdump.exe: tools/textures/arkdump.cpp src/arkscan.cpp src/arkscan.h src/texoverride_core.h
+	mkdir -p build
+	$(CXX) $(CXXFLAGS) -o $@ tools/textures/arkdump.cpp src/arkscan.cpp

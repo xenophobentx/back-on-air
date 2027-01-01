@@ -212,6 +212,9 @@ then, set `hdr = false` for a normal picture.
 | `visibility_lists` | `game` | `off` (BY DISTANCE): things hidden behind buildings are drawn too, so less pops in when you turn a corner. Costs frame time and streaming memory; keep `game` on the Steam Deck. Restart. |
 | `shadow_distance` | `console` | How far sun shadows reach: `console`, `1.5`, `2`. |
 | `shadow_resolution` | `console` | Sun shadow detail: `console` (1024), `2048`, `4096` (desktop GPUs). Restart. |
+| `texture_override` | `off` | Loads custom `.dds` textures from `texture_override_dir` (`textures/`) into GPU memory (`D3DPOOL_DEFAULT`, 0 MB 32-bit VA). Switches live in `F1 -> GRAPHICS` when enabled at start. See [tools/textures/README.md](tools/textures/README.md). |
+| `texture_pack` | `all` | Active subfolder inside `textures/` (`all` or any subfolder name). Switches live in `F1 -> GRAPHICS` for instant A/B comparison between packs. |
+| `texture_dump` | `off` | Dumps loaded compressed 2D game textures (`DXT1`–`DXT5`, `>= texture_dump_min_size`, default 64 px) to `texture-dump/<hash>_<w>x<h>_<fmt>.dds` once per hash. |
 | `shadow_smoothing` | `high` | Hides the hard line where shadow detail changes: `off`, `on`, `high`. |
 | `shadow_softness` | `console` | Shadow edge width: `0.75`, `console`, `1.25`, `1.5`. |
 | `lod_smoothing` | `on` | Objects fade in instead of popping in: `off`, `on`, `high`. |
