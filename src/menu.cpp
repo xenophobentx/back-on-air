@@ -255,6 +255,8 @@ const KeyInfo kKeys[] = {
     {"boot_to_menu", LEVEL_PLAYER, MENU_PAGE_GAME, "SKIP PRESS START", "Goes straight to the main menu when the game starts."},
     {"explosion_shake", LEVEL_PLAYER, MENU_PAGE_GAME, "EXPLOSION CAMERA SHAKE",
      "The camera shakes when something explodes near you, such as a Power Play."},
+    {"mirror_world", LEVEL_PLAYER, MENU_PAGE_GAME, "MIRROR WORLD",
+     "Flips races horizontally (track, steering, Power Play icons and car HUD). Menus stay normal."},
     {"save_backups", LEVEL_PLAYER, MENU_PAGE_GAME, "SAVE BACKUPS",
      "Copies your save at every start into the save-backups folder beside the game. This many copies are kept."},
     {"online_autologin", LEVEL_PLAYER, MENU_PAGE_GAME, "ONLINE SIGN-IN",
@@ -502,6 +504,9 @@ void RegisterBuiltins() {
   // GAME
   onoff("skip_intro", "SKIP INTRO MOVIES", MENU_PAGE_GAME, MENU_RESTART, "true", nullptr);
   onoff("boot_to_menu", "SKIP PRESS START", MENU_PAGE_GAME, MENU_RESTART, "true", nullptr);
+  Register(MenuChoiceRow("mirror_world", "MIRROR WORLD", MENU_PAGE_GAME, MENU_LIVE, "off",
+                         {{"off", "OFF"}, {"on", "ON"}}, ss_postfx_apply),
+           false);
   // saves.cpp: how many dated copies of the save folder are kept beside the game (0 = off); the copy is made at start.
   Register(MenuNumberRow("save_backups", "SAVE BACKUPS", MENU_PAGE_GAME, MENU_RESTART, "10", 0, 50, 1, "", nullptr), false);
   // DEVELOPER: logs, the 120 fps work's switches (docs/plan-120fps.md), the PC release's slow-motion bug.
@@ -1474,7 +1479,15 @@ struct QuietDevice final : IDirectInputDevice8A {
   }
   HRESULT STDMETHODCALLTYPE GetDeviceState(DWORD cb, LPVOID data) override {
     HRESULT hr = in->GetDeviceState(cb, data);
-    if (SUCCEEDED(hr) && data && ss_menu_capturing()) memset(data, 0, cb);
+    if (SUCCEEDED(hr) && data) {
+      if (ss_menu_capturing()) {
+        memset(data, 0, cb);
+      } else if (keyboard && cb == 256 && ss_postfx_mirror_controls()) {
+        BYTE* k = static_cast<BYTE*>(data);
+        std::swap(k[0xCB], k[0xCD]);  // DIK_LEFT <-> DIK_RIGHT
+        std::swap(k[0x1E], k[0x20]);  // DIK_A <-> DIK_D
+      }
+    }
     return hr;
   }
   HRESULT STDMETHODCALLTYPE GetDeviceData(DWORD cb, LPDIDEVICEOBJECTDATA od, LPDWORD n, DWORD flags) override {
@@ -1619,7 +1632,12 @@ GetKeyboardStateFn g_game_gks = nullptr;
 
 BOOL WINAPI QuietGetKeyboardState(PBYTE state) {
   const BOOL r = g_game_gks(state);
-  if (r && state && ss_menu_capturing()) memset(state, 0, 256);
+  if (r && state && ss_menu_capturing()) {
+    memset(state, 0, 256);
+  } else if (r && state && ss_postfx_mirror_controls()) {
+    std::swap(state[VK_LEFT], state[VK_RIGHT]);
+    std::swap(state['A'], state['D']);
+  }
   if (r && state) ss_keyrepeat_keys(state);  // keyrepeat.cpp: the arrows mirrored onto the menu repeat rows' keys
   return r;
 }

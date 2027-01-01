@@ -46,6 +46,7 @@ bool ss_intro_tap(int pad_index);  // intro.cpp: skip_intro taps A on pad #0 whi
 void ss_intro_user_input();        // intro.cpp: a real button press was seen (the taps stop)
 void ss_boot_user_input();         // boot.cpp: the same for boot_to_menu (it hands off)
 bool ss_conf_present();            // patch.cpp: splitsecond.conf exists next to the DLL
+bool ss_postfx_mirror_controls();  // postfx.cpp: Mirror World active in a race -> flip horizontal steering/camera inputs
 void ss_glyphs_input(bool pad, const char* why);         // glyphs.cpp: the last input came from a pad / the keyboard
 void ss_glyphs_directinput_pad(unsigned long product);  // glyphs.cpp: the first real pad's product (PID<<16|VID)
 void ss_glyphs_pad_layout(bool xbox_layout);           // glyphs.cpp: every pad in the game's list is in the Xbox 360 layout
@@ -697,6 +698,15 @@ struct VPad final : IDirectInputDevice8A {
     float lx, ly, rx, ry;
     DeadzoneStick(in.lx, in.ly, g_cfg.deadzone_left / 100.0f, lx, ly);
     DeadzoneStick(in.rx, in.ry, g_cfg.deadzone_right / 100.0f, rx, ry);
+    uint16_t btns = in.buttons;
+    if (ss_postfx_mirror_controls()) {
+      lx = -lx;
+      rx = -rx;
+      const bool dl = (btns & 0x0004) != 0, dr = (btns & 0x0008) != 0;
+      btns &= ~0x000Cu;
+      if (dl) btns |= 0x0008;
+      if (dr) btns |= 0x0004;
+    }
     float th = g_cfg.trigger_threshold / 100.0f;
     float lt = DeadzoneTrigger(in.lt, th), rt = DeadzoneTrigger(in.rt, th);
     // DirectInput: Y grows downwards; a wired Xbox 360 pad puts both triggers on Z (left +, right -).
@@ -710,9 +720,9 @@ struct VPad final : IDirectInputDevice8A {
     ax[5] = ScaleAxis(0, rmin[0], rmax[0]);  // Rz: a pad that has none, centred
     ax[6] = 0;                               // sliders: none
     ax[7] = 0;
-    pov[0] = PovFromDpad(in.buttons);
+    pov[0] = PovFromDpad(btns);
     for (int i = 0; i < kButtons; ++i)
-      if (in.buttons & kButtonBits[i]) btn[i] = 0x80;
+      if (btns & kButtonBits[i]) btn[i] = 0x80;
   }
 
   // ---- IDirectInputDevice8A

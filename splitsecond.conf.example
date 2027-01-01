@@ -373,6 +373,11 @@ lens_flare = game
 # Camera only, online-safe. Changes at once from the menu. (SS_EXPLOSION_SHAKE)
 explosion_shake = game
 
+# Mirror World (overlay: GAME > MIRROR WORLD): off = normal; on = flips races horizontally (track, steering, Power Play
+# icons and 3D car HUD; works in split-screen; menus and pause stay normal). Changes at once from the menu. Default off.
+# (SS_MIRROR_WORLD)
+mirror_world = off
+
 # Scenery mesh changes (the port's LOD SMOOTHING): off = the game's one-frame switch between an object's simple and
 # full mesh (at the mid LOD distance, and when the full mesh has streamed in); on / high = both are drawn for half a
 # second / a second with an 8x8 screen-door dither, the new one taking over pixel by pixel; scenery that the game's

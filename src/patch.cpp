@@ -2714,6 +2714,26 @@ uint32_t ENTRY StepReplacement(void* self) {
     g_ai_frac = false;
     g_tl_units = 1.0;
     ss_aspect_after_update();
+    const bool in_race = self == reinterpret_cast<void*>(static_cast<uintptr_t>(kStates[5].obj));
+    bool race_running = false;
+    if (in_race) {
+      static uint32_t last_ticks = 0;
+      static int stale_frames = 99;
+      const uintptr_t ctrl = Rd(kController);
+      if (ctrl && Readable(ctrl, kCtrlTickCount + 4)) {
+        const uint32_t t = Rd(ctrl + kCtrlTickCount);
+        if (t != last_ticks) {
+          last_ticks = t;
+          stale_frames = 0;
+        } else if (stale_frames < 99) {
+          ++stale_frames;
+        }
+        race_running = stale_frames < 4;
+      } else {
+        race_running = true;
+      }
+    }
+    ss_postfx_set_in_race(in_race, race_running);
     ss_postfx_after_update();
     g_slow.last_next = next;
     g_slow.last_self = self;

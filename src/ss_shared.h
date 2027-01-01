@@ -87,7 +87,10 @@ void ss_kbhook_start();                  // kbhook.cpp: game_key_hook, the game'
 void ss_lodfade_present();                // lodfade.cpp: from the present hook, before the frame is shown
 void ss_aspect_after_update();            // aspect.cpp: widens the cameras the update just made
 void ss_postfx_after_update();            // postfx.cpp: after the update (and aspect's), TAA's camera jitter
+void ss_postfx_after_grade();             // postfx.cpp: right after colour grade pass (before 3D car HUD / UI)
 int ss_postfx_taa_frame();                // postfx.cpp: this frame is drawn jittered for TAA: the jitter's frame number, else -1
+bool ss_postfx_mirror_controls();         // postfx.cpp: Mirror World active in an unpaused race -> flip horizontal inputs
+void ss_postfx_set_in_race(bool in_race, bool running);  // postfx.cpp: cInGameRunState & unpaused tick flag (Mirror World)
 // hdr.cpp: HDR output (hdr, hdr_ready; nothing at all when both are off). docs/plan-hdr.md.
 void ss_hdr_start();                      // reads the keys; also starts the probe (hdr_probe.cpp)
 bool ss_hdr_wanted();                     // hdr or hdr_ready at start: postfx.cpp's frame hooks and display.cpp's wraps are needed

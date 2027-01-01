@@ -800,7 +800,14 @@ copies the target and runs FXAA (or SMAA 1x: edges, weights, blending) and then 
 Scaleform display at all is filtered whole at the device's `EndScene` (no UI on it). The device's `EndScene` and `Reset` (slots
 42 and 16 of d3d9.dll's vtable) are hooked for that and to free the passes' targets before a reset. All device state is put back
 (a state block, plus the render and depth targets). The shaders are HLSL compiled at run time with the game's own
-`d3dx9_42.dll`. With both keys off nothing is hooked. Notices: `THIRD_PARTY_NOTICES.md`. Log: `[postfx]`.
+`d3dx9_42.dll`. With all keys off (and HDR off) nothing is hooked. Notices: `THIRD_PARTY_NOTICES.md`. Log: `[postfx]`.
+
+`mirror_world = off | on` (default `off`; `SS_MIRROR_WORLD`, live on the `GAME` page) flips races horizontally (including split-screen) while leaving menus, pause navigation and HUD text normal:
+* Visual flip: `ss_postfx_after_grade()` (called from `GradeHook` in `src/picture.cpp` right after the colour grade pass `0x49A7A0`) runs a 1-pass horizontal UV flip (`1 - u`) onto the final target before the 3D car HUD and Scaleform UI are drawn. Active only while in `cInGameRunState` (`ss_postfx_set_in_race` from `src/patch.cpp`). In split-screen, `GradeHook` runs once per player view; `ss_postfx_after_grade()` waits for the last view (`g_grade_count >= views`) so one flip mirrors both top and bottom halves before the UI.
+* Controls: `ss_postfx_mirror_controls()` swaps horizontal steering/camera inputs on pads (`lx`, `rx`, D-Pad Left/Right in `src/pad.cpp`) and keyboards (`VK_LEFT`/`VK_RIGHT`, `A`/`D`, `DIK_LEFT`/`DIK_RIGHT`, `DIK_A`/`DIK_D` in `src/menu.cpp`) only while race ticks (`cInGameController + 0x1A748`) are advancing, so pause and post-race menus keep normal navigation.
+* Power Play icons & world markers: pure data flip (zero `.text` bytes modified; SecuROM-safe). In `ApplyPasses()` (right after `g_mirror_vsplit` is determined, before `0x4B7910` → `0x559A40` → `0x55E9E0` renders the icons), `FlipMirrorIcons()` walks `*0xD714D0` (`race`) → `[race+0x14]+0x9C` (`num_players`) → `[race+0xCC+p*4]` (`hud_mgr`) → `[hud_mgr+0x298]` (`icon_mgr`) and mirrors `min_x` / `max_x` of active icons in pool 2 (`+0x50`, 12 entries, x at `+0x04`/`+0x0C`) and pool 1 (`+0x20`, 12 entries, x at `+0x00`/`+0x08`) across `W` (or `W/2` per half in vertical split-screen, with `2W` at Very High where the frame buffer doubles), then `RestoreMirrorIcons()` restores the originals at `EndScene` so held frames never double-flip.
+* Player name tags (`PLAYER 1` / `PLAYER 2` in split-screen, gamertags in online, `Hud::cPlayerNames`): `IDirect3DDevice9::DrawIndexedPrimitive` wrap (slot 82 of `d3d9.dll`'s vtable; zero `.text` bytes modified). While Mirror World is active in a race, 4-vertex 2-triangle quads (`stride == 20`, `vdecl == *(*(0xD67758)+0x20)`) drawn onto the final target with sub-screen NDC width (`0.005 < w < 1.2`) have their 4 vertices shifted in-place by `dx = -2 * max_x` (matching the game's right-aligned anchor `xmm1` in `0x56988D`), keeping the name tag and VOIP icon over the mirrored car while reading left-to-right.
+* 3D car HUD behind the bumper (`DialsInfo.gfx` and `DialsPower.gfx`): `.rdata` vtable wraps via `ss_write_word` (no `.text` bytes modified) on `Hud::cInfoBarComponent::Render3D` (`0xBD06FC` → `0x5649C0`) and `Hud::cPowerBarComponent::Render3D` (`0xBD0FE8` → `0x568080`) temporarily reflect the 4 world-space quad corners `(TL, TR, BL, BR)` across the active view's vertical center plane (`CamRight` from `*0xD66000`) and swap `TL<->TR` and `BL<->BR` around the original call, so the panels track the mirrored bumper's drift sway and tilt while keeping front-facing winding and left-to-right text.
 
 `aa = taa` and `aa = taa_high` are temporal anti-aliasing. Jitter: every frame after a resolved one gets a
 sub-pixel offset (Halton 2,3, 8 positions), chosen right after the game's update. Most of the scene is drawn with a
@@ -871,7 +878,7 @@ Pages and rows (reviewed for players, SSPC-33):
 | GRAPHICS | ANTI-ALIASING, SHARPENING, TEXTURE FILTERING, DRAW DISTANCE, SHADOW DISTANCE, SHADOW BLENDING (`shadow_smoothing`), POP-IN FADE (`lod_smoothing`), OPPONENT CAR DETAIL, SMOOTH GRADIENTS (`deband`), PRE-COMPILE and PRE-COMPILE ALL TRACKS (`pipeline_warmup`; only under DXVK with the record files) |
 | AUDIO | MASTER, MUSIC, EFFECTS, ENGINES, VOICE, AMBIENCE VOLUME, TRACK REVERB, REVERB AMOUNT, SOUND MIX |
 | CONTROLLER | VIBRATION, VIBRATION STRENGTH, LEFT / RIGHT STICK DEAD ZONE, TRIGGER DEAD ZONE, BUTTON ICONS, CONTROLLERS CONNECTED LATER (`pad_hotplug`) |
-| GAME | SKIP INTRO MOVIES, SKIP PRESS START (`boot_to_menu`), SAVE BACKUPS, ONLINE SIGN-IN and ONLINE NAME (unless `online_server = off`), PC SETTINGS BUTTON IN OPTIONS (`options_prompt`) |
+| GAME | SKIP INTRO MOVIES, SKIP PRESS START (`boot_to_menu`), EXPLOSION CAMERA SHAKE (`explosion_shake`), MIRROR WORLD (`mirror_world`), SAVE BACKUPS, ONLINE SIGN-IN and ONLINE NAME (unless `online_server = off`), PC SETTINGS BUTTON IN OPTIONS (`options_prompt`) |
 | ADVANCED | SMAA: USE DEPTH, SHADOW SOFTNESS, SLIPSTREAM EFFECT, 3D SOUND POSITIONS, SURROUND LEVELS FIX, AUTO DUCKING, the twelve group volumes, CONTROLLER LAYER (`pad_support`), OLDER CONTROLLERS AS XBOX, IGNORE CONTROLLER IN BACKGROUND |
 | DEVELOPER (only with `menu_developer = true`) | FRAME LOG, DISPLAY LOG, AUDIO LOG, LOG BUTTONS, SLOW MOTION AT 60 (`takedown_realtime`), SCRIPTED SEQUENCES, REWIND ABOVE 60, STEERING ABOVE 60, LIGHT SOURCES TEST, and every row whose key is not in the menu's key table |
 
@@ -887,8 +894,8 @@ everything else kept; no A press); A/Enter only opens an action row (CALIBRATE H
 turn the page. Live keys (`slow_half_steps`, `takedown_realtime`, `frame_log`, `pad_rumble`, `pad_rumble_gain`, the
 dead zones, `button_prompts`, the volumes, `reverb_level`, `console_mix`, ...) act at once. A row that is read at start
 only carries a grey RESTART tag and says RESTART NEEDED once its saved value differs from the running one. Some keys
-act at once only when the part's hook was put in at start, since the menu never adds a hook: `aa` and `sharpen` when
-either was on at start or the HDR hooks are in (`hdr_ready`, the default), `anisotropy` when it was not `game`,
+act at once only when the part's hook was put in at start, since the menu never adds a hook: `aa`, `sharpen` and `mirror_world` when
+any of them was on at start or the HDR hooks are in (`hdr_ready`, the default), `anisotropy` when it was not `game`,
 `pause_on_focus_loss` when it was `false`, `hdr` unless `hdr_ready = false` and `hdr = false` at start,
 `lod_smoothing` and `shadow_smoothing` when they were `on` or `high` at start (`shadow_softness` too, or when it was
 not `console` or `aa` was a TAA mode), and `deband` when it was `on`; otherwise
@@ -1257,7 +1264,8 @@ file once, the track ids added.
 it. While the stronger pass runs, quality.cpp's SetSamplerState hook (put in at start when fps is 60 or more) clamps
 U / V of samplers 0-7 to the edge, so the longer samples bring in no line at the bottom. `vignette` / `screen_gradient`
 wrap the colour grade pass 0x49A7A0 (slot 0xBB4048) and zero the vignette's U / V scale (+0x48 / +0x4C) or the
-gradient's alpha (+0x2C) for the call. `lens_flare = off` holds the tweakables 0xD10A3C and 0xD37D08 at 0,
+gradient's alpha (+0x2C) for the call (and invoke `ss_postfx_after_grade()` right after the pass so Mirror World can flip
+the graded scene before the 3D car HUD). `lens_flare = off` holds the tweakables 0xD10A3C and 0xD37D08 at 0,
 `explosion_shake = off` holds DisallowAllCameraShake 0xD8B4CC at 1 (a 50 ms watch; the game's value goes back when
 switched on). Bloom is not switched: the bloom pass 0x492F50 also tone maps the frame, which HDR and debanding work on.
 Log lines `[blur]`, `[picture]`.

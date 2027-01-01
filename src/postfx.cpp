@@ -102,9 +102,13 @@ inline bool IsTaa(int aa) { return aa == AA_TAA || aa == AA_TAA_HIGH; }
 bool g_hdr = false;  // HDR's hooks are in (hdr or hdr_ready at start): the frame hooks also carry hdr.cpp's passes
 int g_aa = AA_OFF;  // what the passes run with (render thread)
 float g_sharpen = 0.0f;
+bool g_mirror = false;
+volatile LONG g_in_race = 0;      // patch.cpp: true while in cInGameRunState (Mirror World stays off in menus)
+volatile LONG g_race_running = 0; // patch.cpp: true while race ticks advance (controls stay normal on pause menu)
 // The settings menu's change (ss_postfx_apply), taken over by the render thread at the next filtered frame.
 volatile LONG g_want_aa = AA_OFF;
 volatile float g_want_sharpen = 0.0f;
+volatile LONG g_want_mirror = 0;
 volatile LONG g_want_changed = 0;
 // smaa_predication (default true; SS_SMAA_PREDICATION): SMAA's edge pass also reads the game's depth. Live from the
 // menu (only a choice of pixel shader and one more texture; nothing is made again).
@@ -117,6 +121,7 @@ float ParseSharpen(const std::string& sh) {
   const float v = strtof(sh.c_str(), nullptr);
   return !(v > 0.0f) ? 0.0f : v > 1.0f ? 1.0f : v;
 }
+bool ParseMirror(const std::string& v) { return v == "on" || v == "true" || v == "1" || v == "yes"; }
 
 inline uint32_t Rd(uintptr_t va) { return *reinterpret_cast<const volatile uint32_t*>(va); }
 
@@ -486,6 +491,16 @@ float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
   return float4(c.rgb + (n - 0.5) * dith.x, c.a);
 }
 )";
+// Mirror World: horizontal flip of the 3D scene under the 3D car HUD and UI.
+// c0.x > 0.5 in vertical split-screen: flip each left/right player half in place instead of swapping players.
+const char kMirrorPs[] = R"(
+sampler2D src : register(s0);
+float4 p0 : register(c0);
+float4 main(float2 uv : TEXCOORD0) : COLOR {
+  float u = p0.x > 0.5 ? (uv.x < 0.5 ? 0.5 - uv.x : 1.5 - uv.x) : (1.0 - uv.x);
+  return tex2Dlod(src, float4(u, uv.y, 0.0, 0.0));
+}
+)";
 
 constexpr DWORD kOptimise3 = 1u << 15;  // D3DXSHADER_OPTIMIZATION_LEVEL3
 
@@ -506,6 +521,7 @@ struct Res {
   IDirect3DPixelShader9* taa_ps = nullptr;        // TAA's resolve and its depth copy
   IDirect3DPixelShader9* taa_depth_ps = nullptr;  // (nullptr with taa_mrt: the resolve writes the depth itself)
   IDirect3DPixelShader9* copy_ps = nullptr;       // the history out into the final target's format
+  IDirect3DPixelShader9* mirror_ps = nullptr;     // Mirror World horizontal flip
   bool taa_mrt = false;                           // the resolve writes hist and zlast at once (two render targets)
   D3DFORMAT taa_hist_fmt = D3DFMT_UNKNOWN;        // A16B16G16R16F, or UNKNOWN: the final target's format
   IDirect3DTexture9* area = nullptr;    // managed pool: survives Reset
@@ -572,6 +588,7 @@ void ReleaseAll() {
   SafeRelease(g_r.taa_ps);
   SafeRelease(g_r.taa_depth_ps);
   SafeRelease(g_r.copy_ps);
+  SafeRelease(g_r.mirror_ps);
   SafeRelease(g_r.area);
   SafeRelease(g_r.search);
   g_r.failed = false;
@@ -590,10 +607,11 @@ bool FillTexture(IDirect3DTexture9* t, const unsigned char* src, UINT row_bytes,
 struct Mode {
   int aa = AA_OFF;
   bool sharp = false;
+  bool mirror = false;
   bool ab = false;  // SS_TAA_AB_AT's sharpened variants
   bool mrt = false;
   D3DFORMAT hist_fmt = D3DFMT_UNKNOWN;
-  bool Same(int a, float sh) const { return aa == a && sharp == (sh > 0.0f); }
+  bool Same(int a, float sh, bool mir) const { return aa == a && sharp == (sh > 0.0f) && mirror == mir; }
 };
 
 // TAA's history format and whether the resolve writes the depth as a second target: from the device, once per device.
@@ -625,10 +643,11 @@ void TaaFormats(IDirect3DDevice9* d, Mode* m) {
          : mrt && *mrt == '0' ? "the depth copy is a pass of its own (SS_TAA_MRT=0)" : "the depth copy is a pass of its own (no two render targets of independent bit depths)");
 }
 
-Mode ModeFor(IDirect3DDevice9* d, int aa, float sharpen) {
+Mode ModeFor(IDirect3DDevice9* d, int aa, float sharpen, bool mirror) {
   Mode m;
   m.aa = aa;
   m.sharp = sharpen > 0.0f;
+  m.mirror = mirror;
   m.ab = IsTaa(aa) && getenv("SS_TAA_AB_AT");
   if (IsTaa(aa)) TaaFormats(d, &m);
   return m;
@@ -641,11 +660,12 @@ std::shared_ptr<SsShaderJob> Submit(const Mode& m) {
   auto j = std::make_shared<SsShaderJob>();
   j->tag = "[postfx]";
   char what[96];
-  snprintf(what, sizeof what, "aa %s, sharpening %s", AaName(m.aa), m.sharp ? "on" : "off");
+  snprintf(what, sizeof what, "aa %s, sharpening %s%s", AaName(m.aa), m.sharp ? "on" : "off", m.mirror ? ", mirror" : "");
   j->what = what;
   j->Add(kQuadVs, "main", "vs_3_0", kOptimise3);
   if (m.aa == AA_FXAA) j->Add(kFxaaPs, "main", "ps_3_0", kOptimise3);
   if (m.sharp || m.ab) j->Add(kCasPs, "main", "ps_3_0", kOptimise3);
+  if (m.mirror) j->Add(kMirrorPs, "main", "ps_3_0", kOptimise3);
   if (m.aa == AA_SMAA || m.aa == AA_TAA_HIGH) {
     const std::string src = SmaaSource();
     static const char* const kVs[3] = {"EdgeVS", "WeightVS", "BlendVS"};
@@ -704,6 +724,7 @@ bool Build(IDirect3DDevice9* d, const Mode& m, SsShaderJob& j) {
   ok = ok && vs(&g_r.quad_vs);
   if (ok && m.aa == AA_FXAA) ok = ps(&g_r.fxaa_ps);
   if (ok && (m.sharp || m.ab)) ok = ps(&g_r.cas_ps);
+  if (ok && m.mirror) ok = ps(&g_r.mirror_ps);
   if (ok && (m.aa == AA_SMAA || m.aa == AA_TAA_HIGH)) {  // taa_high: SMAA 1x on the jittered picture, then the resolve
     for (int i = 0; ok && i < 3; ++i) ok = vs(&g_r.smaa_vs[i]) && ps(&g_r.smaa_ps[i]);
     ok = ok && SUCCEEDED(d->CreateTexture(AREATEX_WIDTH, AREATEX_HEIGHT, 1, 0, D3DFMT_A8L8, D3DPOOL_MANAGED, &g_r.area, nullptr)) &&
@@ -751,15 +772,16 @@ bool EnsureShaders(IDirect3DDevice9* d) {
     if (g_next) {  // a switch under way: the new mode at once (nothing of the old is on screen any more)
       g_aa = g_next_mode.aa;
       g_sharpen = g_next_sharpen;
+      g_mirror = g_next_mode.mirror;
     }
     Cancel(g_job);  // asked for again (TAA's formats are the device's)
     Cancel(g_next);
   }
   if (g_r.failed) return false;
   if (g_r.decl) return true;
-  if (!g_job || !g_job_mode.Same(g_aa, g_sharpen)) {
+  if (!g_job || !g_job_mode.Same(g_aa, g_sharpen, g_mirror)) {
     Cancel(g_job);
-    g_job_mode = ModeFor(d, g_aa, g_sharpen);
+    g_job_mode = ModeFor(d, g_aa, g_sharpen, g_mirror);
     g_job = Submit(g_job_mode);
     g_job_frame = g_frame_no;
   }
@@ -784,22 +806,24 @@ void TakeChange(IDirect3DDevice9* d) {
   if (InterlockedExchange(&g_want_changed, 0)) {
     const int aa = static_cast<int>(g_want_aa);
     const float sh = g_want_sharpen;
-    ss_log("[postfx] from the settings menu: aa %s, sharpen %.2f (frame %u)", AaName(aa), sh, g_frame_no);
-    if (g_next_mode.Same(aa, sh) && g_next) {
+    const bool mir = g_want_mirror != 0;
+    ss_log("[postfx] from the settings menu: aa %s, sharpen %.2f, mirror_world %s (frame %u)", AaName(aa), sh, mir ? "on" : "off", g_frame_no);
+    if (g_next_mode.Same(aa, sh, mir) && g_next) {
       g_next_sharpen = sh;  // the switch under way already makes these passes
     } else {
       Cancel(g_next);
-      if ((aa == g_aa && (sh > 0.0f) == (g_sharpen > 0.0f)) || (aa == AA_OFF && sh <= 0.0f) || !g_r.decl || g_r.failed) {
-        if (aa != g_aa || (sh > 0.0f) != (g_sharpen > 0.0f)) ReleaseAll();
+      if ((aa == g_aa && (sh > 0.0f) == (g_sharpen > 0.0f) && mir == g_mirror) || (aa == AA_OFF && sh <= 0.0f && !mir) || !g_r.decl || g_r.failed) {
+        if (aa != g_aa || (sh > 0.0f) != (g_sharpen > 0.0f) || mir != g_mirror) ReleaseAll();
         g_aa = aa;
         g_sharpen = sh;
+        g_mirror = mir;
       } else {
-        g_next_mode = ModeFor(d, aa, sh);
+        g_next_mode = ModeFor(d, aa, sh, mir);
         g_next_sharpen = sh;
         g_next = Submit(g_next_mode);
         g_job_frame = g_frame_no;
-        ss_log("[postfx] aa %s, sharpen %.2f compiles on the worker; aa %s, sharpen %.2f stays on screen until then", AaName(aa), sh,
-               AaName(g_aa), g_sharpen);
+        ss_log("[postfx] aa %s, sharpen %.2f, mirror %s compiles on the worker; aa %s, sharpen %.2f, mirror %s stays on screen until then",
+               AaName(aa), sh, mir ? "on" : "off", AaName(g_aa), g_sharpen, g_mirror ? "on" : "off");
       }
     }
   }
@@ -811,6 +835,7 @@ void TakeChange(IDirect3DDevice9* d) {
     g_next.reset();
     g_aa = g_job_mode.aa;
     g_sharpen = g_next_sharpen;
+    g_mirror = g_job_mode.mirror;
   }
 }
 
@@ -822,8 +847,10 @@ bool MakeTarget(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT f, IDirect3DTextu
 bool EnsureTargets(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT f) {
   if (g_r.copy && g_r.w == w && g_r.h == h && g_r.fmt == f) return true;
   ReleaseDefaultPool();
-  // TAA's sharpening reads the history itself: no intermediate. taa_high: SMAA's result, which the resolve reads.
-  const bool two = g_aa == AA_TAA_HIGH || (g_aa != AA_OFF && g_aa != AA_TAA && g_sharpen > 0.0f);
+  // TAA's sharpening reads the history itself: no intermediate unless Mirror World also runs (or TAA fails to resolve).
+  // taa_high: SMAA's result, which the resolve reads.
+  const bool two = g_aa == AA_TAA_HIGH || (g_aa != AA_OFF && g_aa != AA_TAA && (g_sharpen > 0.0f || g_mirror)) ||
+                   (g_mirror && g_sharpen > 0.0f);
   const bool smaa = g_aa == AA_SMAA || g_aa == AA_TAA_HIGH;
   const D3DFORMAT hf = g_r.taa_hist_fmt != D3DFMT_UNKNOWN ? g_r.taa_hist_fmt : f;
   bool ok = MakeTarget(d, w, h, f, &g_r.copy) && (!two || MakeTarget(d, w, h, f, &g_r.mid)) &&
@@ -1208,6 +1235,273 @@ bool g_probe_on = false;
 // camera at the start of the upload gets the offset: x += jx * w, y += jy * w (a copy is passed on; the game's
 // memory is not written). Both layouts the title uploads are known: the matrix's columns in the registers (c4, c8,
 // c33, c75: register 0 += jx * register 3, register 1 += jy * register 3) and its rows (c64).
+// Mirror World:
+// * Power Play icons & world markers: pure data flip (zero .text bytes modified). Between update and render,
+//   FlipMirrorIcons() walks *0xD714D0 (race) -> +0xCC+p*4 (hud_mgr) -> +0x298 (icon_mgr) and mirrors min_x / max_x
+//   of active icons in pool 2 (+0x50, 12 entries, x at +0x04/+0x0C) and pool 1 (+0x20, 12 entries, x at +0x00/+0x08),
+//   restoring the originals at EndScene so held frames never double-flip.
+// * Player name tags (Hud::cPlayerNames, 0x569860 -> 0x513C80 -> 0x513BB0): 20-byte XYZ+UV NDC quads drawn via
+//   DrawIndexedPrimitive with vdecl *(*(0xD67758)+0x20), mirrored in DrawIndexedHook (d3d9.dll vtable slot 82).
+bool g_mirror_vsplit = false;
+
+struct SavedIconRect {
+  float* min_p;
+  float* max_p;
+  float old_min;
+  float old_max;
+};
+SavedIconRect g_icon_saved[48];
+int g_icon_saved_n = 0;
+bool g_icons_flipped = false;
+
+void RestoreMirrorIcons() {
+  for (int i = 0; i < g_icon_saved_n; ++i) {
+    if (Readable(reinterpret_cast<uintptr_t>(g_icon_saved[i].min_p), 4) &&
+        Readable(reinterpret_cast<uintptr_t>(g_icon_saved[i].max_p), 4)) {
+      *g_icon_saved[i].min_p = g_icon_saved[i].old_min;
+      *g_icon_saved[i].max_p = g_icon_saved[i].old_max;
+    }
+  }
+  g_icon_saved_n = 0;
+  g_icons_flipped = false;
+}
+
+void FlipMirrorIcons() {
+  if (g_icons_flipped || !g_mirror || g_in_race == 0) return;
+  const uintptr_t r = Readable(kRenderer, 4) ? Rd(kRenderer) : 0;
+  if (!r || !Readable(r + 0x30, 4)) return;
+  int w = static_cast<int>(Rd(r + 0x30));
+  if (Readable(0xD0F7E8, 4) && Rd(0xD0F7E8) == 3) w *= 2;  // Quality Very High doubles the frame buffer
+  if (w <= 0 || w >= 32768) return;
+  const uintptr_t race = Readable(0xD714D0, 4) ? Rd(0xD714D0) : 0;
+  if (!race || !Readable(race + 0x14, 4)) return;
+  const uintptr_t settings = Rd(race + 0x14);
+  if (!settings || !Readable(settings + 0x9C, 4)) return;
+  uint32_t nplayers = Rd(settings + 0x9C);
+  if (nplayers == 0 || nplayers > 2) return;
+  const float fw = static_cast<float>(w);
+  const float half = fw * 0.5f;
+  auto flip_pair = [&](float* min_p, float* max_p) {
+    if (g_icon_saved_n >= 48) return;
+    const float old_min = *min_p, old_max = *max_p;
+    if (!(old_max > old_min && old_min > -fw && old_max < fw * 2.0f)) return;
+    g_icon_saved[g_icon_saved_n++] = {min_p, max_p, old_min, old_max};
+    if (g_mirror_vsplit) {
+      const float cx = (old_min + old_max) * 0.5f;
+      *min_p = (cx < half) ? (half - old_max) : (half * 3.0f - old_max);
+      *max_p = (cx < half) ? (half - old_min) : (half * 3.0f - old_min);
+    } else {
+      *min_p = fw - old_max;
+      *max_p = fw - old_min;
+    }
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      ss_log("[postfx] Mirror World: mirrored Power Play icon rect (w %d, x %.1f..%.1f -> %.1f..%.1f)", w, old_min, old_max, *min_p, *max_p);
+    }
+  };
+  for (uint32_t p = 0; p < nplayers; ++p) {
+    if (!Readable(race + 0xCC + p * 4, 4)) continue;
+    const uintptr_t hud_mgr = Rd(race + 0xCC + p * 4);
+    if (!hud_mgr || !Readable(hud_mgr + 0x298, 4)) continue;
+    const uintptr_t icon_mgr = Rd(hud_mgr + 0x298);
+    if (!icon_mgr || !Readable(icon_mgr + 0x20, 0x60)) continue;
+    for (int i = 0; i < 12; ++i) {
+      const uintptr_t ic2 = Rd(icon_mgr + 0x50 + i * 4);
+      if (ic2 && Readable(ic2, 0x30) && Rd(ic2 + 0x2C) == 2)
+        flip_pair(reinterpret_cast<float*>(ic2 + 0x04), reinterpret_cast<float*>(ic2 + 0x0C));
+      const uintptr_t ic1 = Rd(icon_mgr + 0x20 + i * 4);
+      if (ic1 && Readable(ic1, 0x3C) && (Rd(ic1 + 0x28) >= 10 || *reinterpret_cast<const float*>(ic1 + 0x38) > 0.0f))
+        flip_pair(reinterpret_cast<float*>(ic1 + 0x00), reinterpret_cast<float*>(ic1 + 0x08));
+    }
+  }
+  if (g_icon_saved_n > 0) g_icons_flipped = true;
+}
+
+using DrawIndexedFn = HRESULT(__attribute__((stdcall)) *)(
+    IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
+DrawIndexedFn g_draw_indexed = nullptr;
+constexpr int kDrawIndexedSlot = 82;
+
+HRESULT __attribute__((stdcall, force_align_arg_pointer)) DrawIndexedHook(
+    IDirect3DDevice9* d, D3DPRIMITIVETYPE type, INT base_vtx, UINT min_vtx, UINT num_verts, UINT start_idx, UINT prim_count) {
+  if (ss_own_drawing == 0 && g_mirror && g_in_race != 0 && type == D3DPT_TRIANGLELIST && prim_count == 2 && num_verts == 4 &&
+      d == GameDevice()) {
+    const uintptr_t q = Readable(0xD67758, 4) ? Rd(0xD67758) : 0;
+    const uintptr_t want_vd = (q && Readable(q + 0x20, 4)) ? Rd(q + 0x20) : 0;
+    if (want_vd) {
+      IDirect3DVertexDeclaration9* cur_vd = nullptr;
+      if (SUCCEEDED(d->GetVertexDeclaration(&cur_vd)) && cur_vd) {
+        const bool vd_match = (reinterpret_cast<uintptr_t>(cur_vd) == want_vd);
+        cur_vd->Release();
+        if (vd_match) {
+          IDirect3DVertexBuffer9* vb = nullptr;
+          UINT off = 0, stride = 0;
+          if (SUCCEEDED(d->GetStreamSource(0, &vb, &off, &stride)) && vb) {
+            if (stride == 20) {
+              IDirect3DSurface9* rt = nullptr;
+              IDirect3DSurface9* f = FinalSurface();
+              const bool on_final = f && SUCCEEDED(d->GetRenderTarget(0, &rt)) && rt == f;
+              if (rt) rt->Release();
+              if (on_final) {
+                const int64_t v0 = static_cast<int64_t>(base_vtx) + static_cast<int64_t>(min_vtx);
+                if (v0 >= 0) {
+                  const UINT byte_off = off + static_cast<UINT>(v0) * 20u;
+                  void* ptr = nullptr;
+                  const HRESULT lhr = vb->Lock(byte_off, 80, &ptr, D3DLOCK_NOOVERWRITE);
+                  if (SUCCEEDED(lhr) && ptr) {
+                    float* v = static_cast<float*>(ptr);
+                    float min_x = v[0], max_x = v[0];
+                    for (int i = 1; i < 4; ++i) {
+                      if (v[i * 5] < min_x) min_x = v[i * 5];
+                      if (v[i * 5] > max_x) max_x = v[i * 5];
+                    }
+                    const float w = max_x - min_x;
+                    if (min_x >= -1.5f && max_x <= 1.5f && w > 0.005f && w < 1.2f) {
+                      // Hud::cPlayerNames right-aligns text to max_x (old 0x56988D hook negated xmm1 = max_x).
+                      const float dx = -2.0f * max_x;
+                      for (int i = 0; i < 4; ++i) v[i * 5] += dx;
+                      static bool logged = false;
+                      if (!logged) {
+                        logged = true;
+                        ss_log("[postfx] Mirror World: mirrored player name quad via DrawIndexedPrimitive (x %.3f..%.3f -> %.3f..%.3f)",
+                               min_x, max_x, min_x + dx, max_x + dx);
+                      }
+                    }
+                    vb->Unlock();
+                  } else {
+                    static bool lock_fail_logged = false;
+                    if (!lock_fail_logged) {
+                      lock_fail_logged = true;
+                      ss_log("[postfx] Mirror World: player name VB Lock failed (hr=0x%08lx, off=%u)",
+                             static_cast<unsigned long>(lhr), byte_off);
+                    }
+                  }
+                }
+              }
+            }
+            vb->Release();
+          }
+        }
+      }
+    }
+  }
+  return g_draw_indexed(d, type, base_vtx, min_vtx, num_verts, start_idx, prim_count);
+}
+
+// Mirror World: 3D car HUD quads behind the bumper (Hud::cInfoBarComponent::Render3D at vtable slot 0xBD06FC ->
+// 0x5649C0 and Hud::cPowerBarComponent::Render3D at vtable slot 0xBD0FE8 -> 0x568080). Pure .rdata vtable wraps
+// via ss_write_word (no code bytes modified): temporarily reflect the 4 world-space quad corners (TL, TR, BL, BR)
+// across the active view's vertical center plane (CamRight from *0xD66000) and swap TL<->TR and BL<->BR around
+// the original call so the panels track the mirrored bumper's drift sway while keeping readable left-to-right text.
+using Render3DFn = void(__attribute__((thiscall)) *)(void*, uint32_t);
+Render3DFn g_orig_infobar_r3d = nullptr;
+Render3DFn g_orig_powerbar_r3d = nullptr;
+bool g_mirror_carhud_hooked = false;
+
+bool ReflectQuadForView(uint32_t view_idx, float* tl, float* tr, float* bl, float* br) {
+  const uintptr_t vm = Readable(kViewMgr, 4) ? Rd(kViewMgr) : 0;
+  if (!vm || !Readable(vm, kViewCams + 2 * kCamSize)) return false;
+  const uint32_t idx = view_idx < 2 ? view_idx : Rd(vm + 0xC);
+  if (idx >= 2) return false;
+  const uintptr_t cam = vm + kViewCams + static_cast<uintptr_t>(idx) * kCamSize;
+  if (*reinterpret_cast<const volatile uint8_t*>(cam + kCamOrtho)) return false;
+  const float* V = reinterpret_cast<const float*>(cam + kCamView);
+  const float crx = V[0], cry = V[4], crz = V[8], v12 = V[12];
+  const float cr2 = crx * crx + cry * cry + crz * crz;
+  if (!(cr2 > 0.5f && cr2 < 2.0f)) return false;
+  const float inv_cr2 = 1.0f / cr2;
+  auto reflect = [&](const float* src, float* out) {
+    const float x_cam = (src[0] * crx + src[1] * cry + src[2] * crz + v12) * inv_cr2;
+    out[0] = src[0] - 2.0f * x_cam * crx;
+    out[1] = src[1] - 2.0f * x_cam * cry;
+    out[2] = src[2] - 2.0f * x_cam * crz;
+  };
+  float old_tl[3] = {tl[0], tl[1], tl[2]};
+  float old_tr[3] = {tr[0], tr[1], tr[2]};
+  float old_bl[3] = {bl[0], bl[1], bl[2]};
+  float old_br[3] = {br[0], br[1], br[2]};
+  reflect(old_tr, tl);
+  reflect(old_tl, tr);
+  reflect(old_br, bl);
+  reflect(old_bl, br);
+  return true;
+}
+
+void __attribute__((thiscall, force_align_arg_pointer)) InfoBarRender3DHook(uint8_t* self, uint32_t view_idx) {
+  if (g_mirror && g_in_race != 0 && self) {
+    float* tl = reinterpret_cast<float*>(self + 0x140);
+    float* tr = reinterpret_cast<float*>(self + 0x150);
+    float* bl = reinterpret_cast<float*>(self + 0x160);
+    float* br = reinterpret_cast<float*>(self + 0x170);
+    float s[12];
+    memcpy(s + 0, tl, 12);
+    memcpy(s + 3, tr, 12);
+    memcpy(s + 6, bl, 12);
+    memcpy(s + 9, br, 12);
+    const bool did = ReflectQuadForView(view_idx, tl, tr, bl, br);
+    g_orig_infobar_r3d(self, view_idx);
+    if (did) {
+      memcpy(tl, s + 0, 12);
+      memcpy(tr, s + 3, 12);
+      memcpy(bl, s + 6, 12);
+      memcpy(br, s + 9, 12);
+    }
+    return;
+  }
+  g_orig_infobar_r3d(self, view_idx);
+}
+
+void __attribute__((thiscall, force_align_arg_pointer)) PowerBarRender3DHook(uint8_t* self, uint32_t view_idx) {
+  uint8_t* inner = self ? *reinterpret_cast<uint8_t* const*>(self + 0x60) : nullptr;
+  if (g_mirror && g_in_race != 0 && inner) {
+    float* tl = reinterpret_cast<float*>(inner + 0x44);
+    float* tr = reinterpret_cast<float*>(inner + 0x54);
+    float* bl = reinterpret_cast<float*>(inner + 0x64);
+    float* br = reinterpret_cast<float*>(inner + 0x74);
+    float s[12];
+    memcpy(s + 0, tl, 12);
+    memcpy(s + 3, tr, 12);
+    memcpy(s + 6, bl, 12);
+    memcpy(s + 9, br, 12);
+    const bool did = ReflectQuadForView(view_idx, tl, tr, bl, br);
+    g_orig_powerbar_r3d(self, view_idx);
+    if (did) {
+      memcpy(tl, s + 0, 12);
+      memcpy(tr, s + 3, 12);
+      memcpy(bl, s + 6, 12);
+      memcpy(br, s + 9, 12);
+    }
+    return;
+  }
+  g_orig_powerbar_r3d(self, view_idx);
+}
+
+void HookMirrorCarHud() {
+  if (g_mirror_carhud_hooked) return;
+  g_mirror_carhud_hooked = true;
+  constexpr uintptr_t kInfoSlot = 0xBD06FC, kInfoOrig = 0x5649C0;
+  constexpr uintptr_t kPowerSlot = 0xBD0FE8, kPowerOrig = 0x568080;
+  static const uint8_t kInfoSig[4] = {0x83, 0xEC, 0x48, 0x56};
+  static const uint8_t kPowerSig[4] = {0x83, 0xEC, 0x40, 0x56};
+  bool ok_info = false, ok_power = false;
+  if (Readable(kInfoSlot, 4) && Rd(kInfoSlot) == kInfoOrig && Readable(kInfoOrig, 4) &&
+      memcmp(reinterpret_cast<const void*>(kInfoOrig), kInfoSig, 4) == 0) {
+    g_orig_infobar_r3d = reinterpret_cast<Render3DFn>(kInfoOrig);
+    ok_info = ss_write_word(reinterpret_cast<void*>(kInfoSlot), reinterpret_cast<uintptr_t>(&InfoBarRender3DHook));
+  }
+  if (Readable(kPowerSlot, 4) && Rd(kPowerSlot) == kPowerOrig && Readable(kPowerOrig, 4) &&
+      memcmp(reinterpret_cast<const void*>(kPowerOrig), kPowerSig, 4) == 0) {
+    g_orig_powerbar_r3d = reinterpret_cast<Render3DFn>(kPowerOrig);
+    ok_power = ss_write_word(reinterpret_cast<void*>(kPowerSlot), reinterpret_cast<uintptr_t>(&PowerBarRender3DHook));
+  }
+  if (ok_info && ok_power)
+    ss_log("[postfx] 3D car HUD vtable slots (0xBD06FC, 0xBD0FE8) wrapped for Mirror World drift tracking");
+  else
+    ss_log("[postfx] 3D car HUD vtable slots not matched (info %d, power %d); 3D car HUD will not track mirrored drift",
+           ok_info ? 1 : 0, ok_power ? 1 : 0);
+}
+
 HRESULT __attribute__((stdcall, force_align_arg_pointer)) SetVsConstHook(IDirect3DDevice9* d, UINT reg, const float* data, UINT count) {
   if (g_probe_on && data && ss_own_drawing == 0) ProbeCall(reg, data, count);
   Jit& j = g_jit;
@@ -1627,10 +1921,17 @@ bool Apply(IDirect3DDevice9* d, IDirect3DSurface9* f) {
 // The passes over the final target `f`: copy it, then FXAA or SMAA and/or sharpening, the result back into `f`.
 bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
   TakeChange(d);
-  if (g_aa == AA_OFF && g_sharpen <= 0.0f) return false;  // both turned off in the menu: the hooks pass the frame on
+  if (g_mirror) {
+    if (!g_mirror_carhud_hooked) HookMirrorCarHud();
+  }
+  const bool mirror_active = g_mirror && g_in_race != 0;
+  if (g_aa == AA_OFF && g_sharpen <= 0.0f && !mirror_active) return false;  // all off: the hooks pass the frame on
   D3DSURFACE_DESC desc;
   if (FAILED(f->GetDesc(&desc)) || desc.MultiSampleType != D3DMULTISAMPLE_NONE || !(desc.Usage & D3DUSAGE_RENDERTARGET)) return false;
+  D3DVIEWPORT9 entry_vp{};
+  g_mirror_vsplit = SUCCEEDED(d->GetViewport(&entry_vp)) && entry_vp.Width > 0 && entry_vp.Width * 2u <= desc.Width + 2u;
   if (!EnsureShaders(d) || !EnsureTargets(d, desc.Width, desc.Height, desc.Format)) return false;
+  if (mirror_active) FlipMirrorIcons();
   if (!g_t0) g_t0 = GetTickCount();
   PredOffDue();
 
@@ -1697,7 +1998,9 @@ bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
 
     const float texel[4] = {1.0f / g_r.w, 1.0f / g_r.h, g_sharpen, 0.0f};
     const float metrics[4] = {1.0f / g_r.w, 1.0f / g_r.h, float(g_r.w), float(g_r.h)};
-    IDirect3DSurface9* aa_out = g_sharpen > 0.0f ? mid : f;  // the AA result, sharpened after when asked
+    const bool do_mirror = mirror_active && g_r.mirror_ps != nullptr;
+    const bool after_aa = g_sharpen > 0.0f || do_mirror;
+    IDirect3DSurface9* aa_out = after_aa ? mid : f;  // the AA result, mirrored/sharpened after when asked
     bool aa_done = g_aa != AA_OFF;  // false: the AA wrote nothing (TAA could not resolve this frame)
     IDirect3DTexture9* aa_tex = nullptr;  // TAA: its result (the history), which the sharpening reads
     // SMAA 1x of g_r.copy into `to` (z: the depth for the predicated edge pass, or nullptr).
@@ -1752,18 +2055,27 @@ bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
         ss_testshot_surface(d, edges, name);
       }
     } else if (g_aa == AA_TAA) {
-      aa_done = TaaResolve(d, g_r.copy, depth, g_sharpen > 0.0f ? nullptr : f, timed, &aa_tex);
+      aa_done = TaaResolve(d, g_r.copy, depth, after_aa ? nullptr : f, timed, &aa_tex);
     } else if (g_aa == AA_TAA_HIGH) {
       // SMAA 1x of the jittered picture into the intermediate, which the resolve then takes as the current picture.
       // (No depth: no resolve either; the picture is left as it is, as with taa.)
       if (depth) smaa(g_pred && g_r.smaa_pred_ps ? depth : nullptr, mid, false);
-      aa_done = TaaResolve(d, g_r.mid, depth, g_sharpen > 0.0f ? nullptr : f, timed, &aa_tex);
+      aa_done = TaaResolve(d, g_r.mid, depth, after_aa ? nullptr : f, timed, &aa_tex);
+    }
+    IDirect3DTexture9* cur_tex = !aa_done ? g_r.copy : aa_tex ? aa_tex : g_r.mid;
+    if (do_mirror) {
+      IDirect3DSurface9* mir_out = g_sharpen > 0.0f ? (cur_tex == g_r.copy ? mid : copy) : f;
+      const float mir_p0[4] = {g_mirror_vsplit ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f};
+      d->SetPixelShaderConstantF(0, mir_p0, 1);
+      Sampler(d, 0, cur_tex, false);
+      Pass(d, mir_out, g_r.quad_vs, g_r.mirror_ps);
+      cur_tex = mir_out == mid ? g_r.mid : g_r.copy;
     }
     if (g_sharpen > 0.0f) {
       d->SetPixelShaderConstantF(0, texel, 1);
       const float dith[4] = {DitherStep(f), 0.0f, 0.0f, 0.0f};
       d->SetPixelShaderConstantF(1, dith, 1);
-      Sampler(d, 0, !aa_done ? g_r.copy : aa_tex ? aa_tex : g_r.mid, true);
+      Sampler(d, 0, cur_tex, true);
       Pass(d, f, g_r.quad_vs, g_r.cas_ps);
     }
     if (timed) {
@@ -1805,8 +2117,9 @@ ResetFn g_reset = nullptr;
 uint32_t* g_hooked_vt = nullptr;
 bool g_gfx_hooked = false;
 
-// Per frame (render thread only): a Scaleform display has begun / the passes have run.
+// Per frame (render thread only): a Scaleform display has begun / the passes have run / split-screen grade count.
 bool g_frame_display = false, g_frame_done = false;
+uint32_t g_grade_count = 0;
 
 void Report() {
   if (++g_n.frames < 3600) return;
@@ -1876,7 +2189,9 @@ HRESULT __attribute__((stdcall, force_align_arg_pointer)) EndSceneHook(IDirect3D
     ss_quality_scene_end(d);  // a frame with no split: TAA's jitter and texture LOD bias end with it
     // HDR (hdr.cpp): the scene pass when the frame had no split, then the mask pass on the finished frame.
     if (g_hdr) ss_hdr_frame_end(d, FinalSurface());
+    RestoreMirrorIcons();
     g_frame_done = g_frame_display = false;
+    g_grade_count = 0;
     ++g_frame_no;
     if (g_gpu) GpuRead(d);
     Report();
@@ -1885,7 +2200,9 @@ HRESULT __attribute__((stdcall, force_align_arg_pointer)) EndSceneHook(IDirect3D
 }
 
 HRESULT __attribute__((stdcall, force_align_arg_pointer)) ResetHook(IDirect3DDevice9* d, D3DPRESENT_PARAMETERS* pp) {
+  RestoreMirrorIcons();
   if (d == g_r.dev) ReleaseDefaultPool();  // default-pool objects and state blocks must be gone before a Reset
+  g_grade_count = 0;
   ForgetDepth();
   if (g_hdr) ss_hdr_before_reset(d);
   return g_reset(d, pp);
@@ -1947,6 +2264,20 @@ bool HookDevice() {
   // game has it bound at the split, else it finds edges from the colour only.
   if (!put(&vt[kSetDepthSlot], ds, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_set_depth))))
     ss_log("[postfx] cannot write SetDepthStencilSurface's slot (error %lu); SMAA's predication only sees the depth bound at the split", GetLastError());
+  // DrawIndexedPrimitive (slot 82), for Mirror World player name tags (Hud::cPlayerNames): fast-path pass-through
+  // unless Mirror World is active in a race and the draw is a single 4-vertex 2-triangle quad.
+  if (Readable(reinterpret_cast<uintptr_t>(vt), (kDrawIndexedSlot + 1) * 4)) {
+    const uint32_t di = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&DrawIndexedHook));
+    static uint32_t* di_vt = nullptr;
+    if (vt != di_vt && vt[kDrawIndexedSlot] != di) {
+      g_draw_indexed = reinterpret_cast<DrawIndexedFn>(vt[kDrawIndexedSlot]);
+      di_vt = vt;
+    }
+    if (!put(&vt[kDrawIndexedSlot], di, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_draw_indexed)))) {
+      g_draw_indexed = nullptr;
+      ss_log("[postfx] cannot write DrawIndexedPrimitive's slot (error %lu); player name tags will not mirror in Mirror World", GetLastError());
+    }
+  }
   // SetVertexShaderConstantF, for TAA's jitter (passes everything on while no frame is being jittered): without it
   // TAA resolves without jitter.
   if (Readable(reinterpret_cast<uintptr_t>(vt), (kSetVsConstSlot + 1) * 4)) {
@@ -2064,23 +2395,27 @@ void ss_postfx_start() {
   if (!aa.empty() && aa != "off" && g_aa == AA_OFF) ss_log("[postfx] aa = %s is not off, fxaa, smaa or taa: off", aa.c_str());
   const std::string sh = Setting("SS_SHARPEN", "sharpen");
   if (!sh.empty()) g_sharpen = ParseSharpen(sh);
+  const std::string mw = Setting("SS_MIRROR_WORLD", "mirror_world");
+  if (!mw.empty()) g_mirror = ParseMirror(mw);
   g_want_aa = g_aa;
   g_want_sharpen = g_sharpen;
+  g_want_mirror = g_mirror ? 1 : 0;
   const std::string pr = Setting("SS_SMAA_PREDICATION", "smaa_predication");
   g_pred = !(pr == "false" || pr == "0" || pr == "off" || pr == "no");
   if (const char* j = getenv("SS_TAA_JITTER")) g_taa_jitter = *j != '0';
   const std::string gpu = Setting("SS_HDR_GPU", "hdr_gpu");
   g_gpu = gpu == "1" || gpu == "true" || gpu == "on" || gpu == "yes";
   g_hdr = ss_hdr_wanted();
-  if (g_aa == AA_OFF && g_sharpen <= 0.0f && !g_hdr) return;  // off: nothing is hooked
+  if (g_aa == AA_OFF && g_sharpen <= 0.0f && !g_mirror && !g_hdr) return;  // off: nothing is hooked
   if (GetModuleHandleA(nullptr) != reinterpret_cast<HMODULE>(0x400000)) {
     ss_log("[postfx] unexpected image base; anti-aliasing and sharpening stay off");
     return;
   }
   g_start_ms = GetTickCount();
   SwitchesParse();
-  ss_log("[postfx] aa %s, sharpen %.2f, smaa_predication %s%s%s", AaName(g_aa), g_sharpen,
-         g_pred ? "true" : "false", g_hdr ? "; the frame hooks also carry the HDR passes" : "", g_gpu ? "; the passes are timed (hdr_gpu)" : "");
+  ss_log("[postfx] aa %s, sharpen %.2f, mirror_world %s, smaa_predication %s%s%s", AaName(g_aa), g_sharpen,
+         g_mirror ? "on" : "off", g_pred ? "true" : "false", g_hdr ? "; the frame hooks also carry the HDR passes" : "",
+         g_gpu ? "; the passes are timed (hdr_gpu)" : "");
   CreateThread(nullptr, 0, Thread, nullptr, 0, nullptr);
 }
 
@@ -2101,6 +2436,31 @@ void ss_postfx_split(void* device, void* final_surface) {
   ss_hdr_scene(d, f);
 }
 
+// picture.cpp: right after the colour grade pass finishes onto the final target, before the game draws the 3D car HUD
+// cards (position/lap/powerplay) and Scaleform UI. Keeps car HUD un-mirrored even without HDR hooks.
+// In split-screen, GradeHook runs once per player view; wait until the last view is graded so one pass flips both halves.
+void ss_postfx_after_grade() {
+  if (g_frame_done || !g_hooked_vt) return;
+  IDirect3DDevice9* d = GameDevice();
+  IDirect3DSurface9* f = FinalSurface();
+  IDirect3DSurface9* rt = nullptr;
+  if (!d || !f || FAILED(d->GetRenderTarget(0, &rt)) || !rt) return;
+  if (rt == f) {
+    const uintptr_t vm = Readable(kViewMgr, 4) ? Rd(kViewMgr) : 0;
+    const uint32_t views = (vm && Readable(vm, 16)) ? (Rd(vm + 8) == 1 ? 1u : Rd(vm)) : 1u;
+    if (views <= 1u || ++g_grade_count >= views) {
+      g_frame_done = true;
+      if (Apply(d, f)) {
+        ++g_n.under_ui;
+        if (!g_n.said_under_ui) ss_log("[postfx] first frame filtered under the 3D car HUD and UI (right after colour grade)");
+        g_n.said_under_ui = true;
+      }
+      if (g_hdr) ss_hdr_scene(d, f);
+    }
+  }
+  rt->Release();
+}
+
 // patch.cpp's frame step, right after the game's update (and aspect.cpp's camera fix), before the render: TAA's jitter.
 void ss_postfx_after_update() {
   if (!g_hooked_vt) return;
@@ -2117,7 +2477,8 @@ void ss_postfx_after_update() {
 bool ss_postfx_apply(const char* key, const char* value) {
   const bool is_aa = !strcmp(key, "aa");
   const bool is_pred = !strcmp(key, "smaa_predication");
-  if (!is_aa && !is_pred && strcmp(key, "sharpen")) return false;
+  const bool is_mirror = !strcmp(key, "mirror_world");
+  if (!is_aa && !is_pred && !is_mirror && strcmp(key, "sharpen")) return false;
   if (!*static_cast<uint32_t* volatile*>(&g_hooked_vt)) return false;
   const std::string v = value ? value : "";
   if (is_pred) {  // only which edge pass runs: taken at the next frame, nothing is made again
@@ -2125,6 +2486,7 @@ bool ss_postfx_apply(const char* key, const char* value) {
     return true;
   }
   if (is_aa) g_want_aa = ParseAa(v);
+  else if (is_mirror) g_want_mirror = ParseMirror(v) ? 1 : 0;
   else g_want_sharpen = ParseSharpen(v);
   InterlockedExchange(&g_want_changed, 1);
   return true;
@@ -2133,3 +2495,12 @@ bool ss_postfx_apply(const char* key, const char* value) {
 // shadowsmooth.cpp (render thread, while the scene is drawn): the frame is drawn jittered for TAA's resolve; the number
 // of jittered frames so far (the shadow taps' rotation follows it), else -1.
 int ss_postfx_taa_frame() { return g_jit.on ? static_cast<int>(g_taa.seq & 0x7FFFFFFF) : -1; }
+
+// pad.cpp / menu.cpp: true while Mirror World is active in an unpaused race so horizontal inputs match the flipped screen.
+bool ss_postfx_mirror_controls() { return g_mirror && g_r.decl != nullptr && g_in_race != 0 && g_race_running != 0; }
+
+// patch.cpp: called every update with whether the game is in cInGameRunState and whether race ticks are advancing.
+void ss_postfx_set_in_race(bool in_race, bool running) {
+  InterlockedExchange(&g_in_race, in_race ? 1 : 0);
+  InterlockedExchange(&g_race_running, (in_race && running) ? 1 : 0);
+}
