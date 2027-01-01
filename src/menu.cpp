@@ -196,6 +196,8 @@ const KeyInfo kKeys[] = {
     // GRAPHICS
     {"aa", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "ANTI-ALIASING", "Smooths jagged edges. SMAA is the safe choice."},
     {"sharpen", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "SHARPENING", "Sharpens the picture. 25% goes well with anti-aliasing."},
+    {"ao", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "AMBIENT OCCLUSION",
+     "Soft contact shadows under cars, wheels and walls (GTAO). Runs before anti-aliasing and the HUD."},
     {"anisotropy", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "TEXTURE FILTERING",
      "Keeps the road and walls sharp at a distance. 16x costs almost nothing."},
     {"draw_distance", LEVEL_PLAYER, MENU_PAGE_GRAPHICS, "DRAW DISTANCE", "How far away scenery and other cars are drawn."},
@@ -358,6 +360,10 @@ const ValueInfo kValues[] = {
     {"aa", "smaa", nullptr, "Sharp, clean edges. The safe choice."},
     {"aa", "taa", nullptr, "Also calms shimmer on fences and wires, but can smear in motion."},
     {"aa", "taa_high", nullptr, "TAA after SMAA: cleaner where cars pass and places come into view. Can smear in motion."},
+    {"ao", "off", nullptr, "No ambient occlusion: the game's own look."},
+    {"ao", "low", nullptr, "Fast half-resolution GTAO (2 directions). Light on GPU."},
+    {"ao", "medium", nullptr, "Balanced half-resolution GTAO (3 directions). Good detail and cost."},
+    {"ao", "high", nullptr, "Richer half-resolution GTAO (5 directions) with wider reach."},
     {"lod_smoothing", "high", nullptr, "Fades scenery in and out over a longer time instead of letting it pop."},
     {"save_backups", "0", "OFF", "No copies of your save are made."},
 };
@@ -429,6 +435,9 @@ void RegisterBuiltins() {
   Register(MenuChoiceRow("sharpen", "SHARPENING", MENU_PAGE_GRAPHICS, MENU_LIVE, "0",
                          {{"0", "OFF"}, {"0.1", "10%"}, {"0.2", "20%"}, {"0.25", "25%"}, {"0.3", "30%"}, {"0.4", "40%"},
                           {"0.5", "50%"}, {"0.6", "60%"}, {"0.75", "75%"}, {"1", "100%"}}, ss_postfx_apply),
+           false);
+  Register(MenuChoiceRow("ao", "AMBIENT OCCLUSION", MENU_PAGE_GRAPHICS, MENU_LIVE, "off",
+                         {{"off", "OFF"}, {"low", "LOW"}, {"medium", "MEDIUM"}, {"high", "HIGH"}}, ss_postfx_apply),
            false);
   // Live only while quality.cpp's SetSamplerState hook is in (not game at start); else RESTART NEEDED.
   Register(MenuChoiceRow("anisotropy", "TEXTURE FILTERING", MENU_PAGE_GRAPHICS, MENU_LIVE, "game",

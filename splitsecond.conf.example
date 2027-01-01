@@ -450,6 +450,9 @@ taa_lod_bias = -0.5
 smaa_predication = true
 # Sharpening of the 3D picture (contrast adaptive): 0 (off), 0.25, 0.5, 0.75 or 1. After the anti-aliasing. (SS_SHARPEN)
 sharpen = 0
+# Ambient occlusion (GTAO): off, low, medium or high. Soft contact shadows under cars, wheels and walls,
+# before anti-aliasing and the HUD. Changes at once from the menu while the post-processing hooks are in. (SS_AO)
+ao = off
 # The patch's shaders (anti-aliasing, sharpening, HDR) are compiled on a worker thread: a mode picked in the menu
 # takes over once they are ready, the old one stays on screen meanwhile. true: the compiled shaders are also kept in
 # shader-cache\ beside the DLL, so the next start and switch need no compile (delete the folder at any time).

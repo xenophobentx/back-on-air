@@ -60,6 +60,7 @@
 #include "menu.h"
 #include "ss_shared.h"
 #include "shadercache.h"
+#include "ao_core.h"
 #include "../third_party/smaa/AreaTex.h"
 #include "../third_party/smaa/SearchTex.h"
 
@@ -86,7 +87,7 @@ constexpr uintptr_t kBeginDisplaySlot = kGfxRendererVt + 5 * 4;  // 0xBC93F0
 constexpr uint32_t kBeginDisplay = 0x535080;
 constexpr uintptr_t kSubmitMaskSlot = kGfxRendererVt + 26 * 4;   // BeginSubmitMask, checked as a second witness
 constexpr uint32_t kSubmitMask = 0x534630;
-constexpr int kResetSlot = 16, kSetDepthSlot = 39, kEndSceneSlot = 42;
+constexpr int kResetSlot = 16, kSetDepthSlot = 39, kEndSceneSlot = 42, kDrawIndexedSlot = 82;
 // TAA: the viewport manager's cameras (aspect.cpp has the layout): V at +0xD8, P at +0x158, VP = V * P at +0x198
 // (row-major, row vectors, left-handed: P[2][3] = 1, so P[2][0] and P[2][1] move the picture in NDC; 0x50AAF0 leaves
 // them 0), 0x50C250 publishes the three to their shader parameters.
@@ -102,9 +103,11 @@ inline bool IsTaa(int aa) { return aa == AA_TAA || aa == AA_TAA_HIGH; }
 bool g_hdr = false;  // HDR's hooks are in (hdr or hdr_ready at start): the frame hooks also carry hdr.cpp's passes
 int g_aa = AA_OFF;  // what the passes run with (render thread)
 float g_sharpen = 0.0f;
+int g_ao = ss_ao::AO_OFF;
 // The settings menu's change (ss_postfx_apply), taken over by the render thread at the next filtered frame.
 volatile LONG g_want_aa = AA_OFF;
 volatile float g_want_sharpen = 0.0f;
+volatile LONG g_want_ao = ss_ao::AO_OFF;
 volatile LONG g_want_changed = 0;
 // smaa_predication (default true; SS_SMAA_PREDICATION): SMAA's edge pass also reads the game's depth. Live from the
 // menu (only a choice of pixel shader and one more texture; nothing is made again).
@@ -487,6 +490,7 @@ float4 main(float2 uv : TEXCOORD0, float2 vp : VPOS) : COLOR {
 }
 )";
 
+constexpr DWORD kOptimise1 = 0;         // D3DXSHADER_OPTIMIZATION_LEVEL1 (fast compile for heavy loops)
 constexpr DWORD kOptimise3 = 1u << 15;  // D3DXSHADER_OPTIMIZATION_LEVEL3
 
 // --------------------------------------------------------------------------------------------------------- the device side
@@ -506,19 +510,33 @@ struct Res {
   IDirect3DPixelShader9* taa_ps = nullptr;        // TAA's resolve and its depth copy
   IDirect3DPixelShader9* taa_depth_ps = nullptr;  // (nullptr with taa_mrt: the resolve writes the depth itself)
   IDirect3DPixelShader9* copy_ps = nullptr;       // the history out into the final target's format
+  IDirect3DPixelShader9* ao_gtao_ps = nullptr;    // GTAO (half-res)
+  IDirect3DPixelShader9* ao_blur_ps = nullptr;    // separable bilateral blur (half-res)
+  IDirect3DPixelShader9* ao_comp_ps = nullptr;    // bilateral upsample + linear-light composite (full-res)
   bool taa_mrt = false;                           // the resolve writes hist and zlast at once (two render targets)
   D3DFORMAT taa_hist_fmt = D3DFMT_UNKNOWN;        // A16B16G16R16F, or UNKNOWN: the final target's format
+  D3DFORMAT ao_fmt = D3DFMT_UNKNOWN;              // G16R16F, or A8R8G8B8 fallback
   IDirect3DTexture9* area = nullptr;    // managed pool: survives Reset
   IDirect3DTexture9* search = nullptr;
   // Default pool (released before Reset): the scene copy, the intermediate, SMAA's edges and weights, the state block.
   UINT w = 0, h = 0;
+  UINT ao_w = 0, ao_h = 0;
+  UINT ao_full_w = 0, ao_full_h = 0;
+  UINT ao_lit_w = 0, ao_lit_h = 0;
   D3DFORMAT fmt = D3DFMT_UNKNOWN;
+  D3DFORMAT ao_lit_fmt = D3DFMT_UNKNOWN;
   IDirect3DTexture9* copy = nullptr;
   IDirect3DTexture9* mid = nullptr;
   IDirect3DTexture9* edges = nullptr;
   IDirect3DTexture9* weights = nullptr;
   IDirect3DTexture9* hist[2] = {};   // TAA: the result of this frame and of the last (ping-pong), taa_hist_fmt
   IDirect3DTexture9* zlast[2] = {};  // TAA: the depth of this frame and of the last as -log2(1 - d), R32F
+  IDirect3DTexture9* ao_a = nullptr;      // half-res AO + linear depth (ping-pong)
+  IDirect3DTexture9* ao_b = nullptr;
+  IDirect3DTexture9* ao_scene = nullptr;  // full-res scene with AO applied, when AA or sharpen follows (post-grade fallback)
+  IDirect3DTexture9* ao_lit = nullptr;    // pre-particle linear HDR lit scene with AO applied
+  IDirect3DVertexBuffer9* ao_vb_half = nullptr;  // 4-vertex fullscreen quad for half-res AO passes (avoids DrawPrimitiveUP)
+  IDirect3DVertexBuffer9* ao_vb_full = nullptr;  // 4-vertex fullscreen quad for full-res AO composite
   IDirect3DStateBlock9* sb = nullptr;
 } g_r;
 
@@ -554,9 +572,16 @@ void ReleaseDefaultPool() {
   SafeRelease(g_r.weights);
   for (auto& t : g_r.hist) SafeRelease(t);
   for (auto& t : g_r.zlast) SafeRelease(t);
+  SafeRelease(g_r.ao_a);
+  SafeRelease(g_r.ao_b);
+  SafeRelease(g_r.ao_scene);
+  SafeRelease(g_r.ao_lit);
+  SafeRelease(g_r.ao_vb_half);
+  SafeRelease(g_r.ao_vb_full);
   g_taa.valid = false;
   SafeRelease(g_r.sb);
-  g_r.w = g_r.h = 0;
+  g_r.w = g_r.h = g_r.ao_w = g_r.ao_h = g_r.ao_full_w = g_r.ao_full_h = g_r.ao_lit_w = g_r.ao_lit_h = 0;
+  g_r.ao_lit_fmt = D3DFMT_UNKNOWN;
 }
 
 // Every object of the passes (the menu changed which passes run): made again for the new settings at the next frame.
@@ -572,6 +597,9 @@ void ReleaseAll() {
   SafeRelease(g_r.taa_ps);
   SafeRelease(g_r.taa_depth_ps);
   SafeRelease(g_r.copy_ps);
+  SafeRelease(g_r.ao_gtao_ps);
+  SafeRelease(g_r.ao_blur_ps);
+  SafeRelease(g_r.ao_comp_ps);
   SafeRelease(g_r.area);
   SafeRelease(g_r.search);
   g_r.failed = false;
@@ -590,10 +618,12 @@ bool FillTexture(IDirect3DTexture9* t, const unsigned char* src, UINT row_bytes,
 struct Mode {
   int aa = AA_OFF;
   bool sharp = false;
+  int ao = ss_ao::AO_OFF;
   bool ab = false;  // SS_TAA_AB_AT's sharpened variants
   bool mrt = false;
   D3DFORMAT hist_fmt = D3DFMT_UNKNOWN;
-  bool Same(int a, float sh) const { return aa == a && sharp == (sh > 0.0f); }
+  D3DFORMAT ao_fmt = D3DFMT_UNKNOWN;
+  bool Same(int a, float sh, int ao_q) const { return aa == a && sharp == (sh > 0.0f) && ao == ao_q; }
 };
 
 // TAA's history format and whether the resolve writes the depth as a second target: from the device, once per device.
@@ -625,12 +655,28 @@ void TaaFormats(IDirect3DDevice9* d, Mode* m) {
          : mrt && *mrt == '0' ? "the depth copy is a pass of its own (SS_TAA_MRT=0)" : "the depth copy is a pass of its own (no two render targets of independent bit depths)");
 }
 
-Mode ModeFor(IDirect3DDevice9* d, int aa, float sharpen) {
+D3DFORMAT AoFormat(IDirect3DDevice9* d) {
+  D3DCAPS9 caps = {};
+  IDirect3D9* d3d = nullptr;
+  D3DDISPLAYMODE mode = {};
+  if (SUCCEEDED(d->GetDeviceCaps(&caps)) && SUCCEEDED(d->GetDirect3D(&d3d)) && d3d) {
+    if (FAILED(d->GetDisplayMode(0, &mode))) mode.Format = D3DFMT_X8R8G8B8;
+    const bool ok = SUCCEEDED(d3d->CheckDeviceFormat(caps.AdapterOrdinal, caps.DeviceType, mode.Format,
+                                                     D3DUSAGE_RENDERTARGET, D3DRTYPE_TEXTURE, D3DFMT_G16R16F));
+    d3d->Release();
+    if (ok) return D3DFMT_G16R16F;
+  }
+  return D3DFMT_A8R8G8B8;
+}
+
+Mode ModeFor(IDirect3DDevice9* d, int aa, float sharpen, int ao) {
   Mode m;
   m.aa = aa;
   m.sharp = sharpen > 0.0f;
+  m.ao = ao;
   m.ab = IsTaa(aa) && getenv("SS_TAA_AB_AT");
   if (IsTaa(aa)) TaaFormats(d, &m);
+  if (ao != ss_ao::AO_OFF) m.ao_fmt = AoFormat(d);
   return m;
 }
 
@@ -640,8 +686,8 @@ std::string SmaaSource() { return std::string(kSmaaPrefix) + std::string(g_smaa_
 std::shared_ptr<SsShaderJob> Submit(const Mode& m) {
   auto j = std::make_shared<SsShaderJob>();
   j->tag = "[postfx]";
-  char what[96];
-  snprintf(what, sizeof what, "aa %s, sharpening %s", AaName(m.aa), m.sharp ? "on" : "off");
+  char what[128];
+  snprintf(what, sizeof what, "aa %s, sharpen %s, ao %s", AaName(m.aa), m.sharp ? "on" : "off", ss_ao::QualityName(m.ao));
   j->what = what;
   j->Add(kQuadVs, "main", "vs_3_0", kOptimise3);
   if (m.aa == AA_FXAA) j->Add(kFxaaPs, "main", "ps_3_0", kOptimise3);
@@ -662,6 +708,11 @@ std::shared_ptr<SsShaderJob> Submit(const Mode& m) {
            "main", "ps_3_0", kOptimise3);
     if (!m.mrt) j->Add(kTaaDepthPs, "main", "ps_3_0", kOptimise3);
     j->Add(kCopyPs, "main", "ps_3_0", kOptimise3);
+  }
+  if (m.ao != ss_ao::AO_OFF) {
+    j->Add(ss_ao::BuildGtaoPs(m.ao), "main", "ps_3_0", kOptimise1);
+    j->Add(ss_ao::kAoBlurPs, "main", "ps_3_0", kOptimise3);
+    j->Add(ss_ao::kAoCompositePs, "main", "ps_3_0", kOptimise3);
   }
   return ss_shader_submit(j);
 }
@@ -694,6 +745,7 @@ bool Build(IDirect3DDevice9* d, const Mode& m, SsShaderJob& j) {
   };
   g_r.taa_mrt = m.mrt;
   g_r.taa_hist_fmt = m.hist_fmt;
+  g_r.ao_fmt = m.ao_fmt;
   bool ok = true;
   static const D3DVERTEXELEMENT9 kDecl[] = {
       {0, 0, D3DDECLTYPE_FLOAT4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
@@ -718,6 +770,10 @@ bool Build(IDirect3DDevice9* d, const Mode& m, SsShaderJob& j) {
   if (ok && IsTaa(m.aa)) {
     ok = ps(&g_r.taa_ps) && (m.mrt || ps(&g_r.taa_depth_ps)) && ps(&g_r.copy_ps);
     if (!ok) ss_log("[postfx] TAA's shaders could not be made");
+  }
+  if (ok && m.ao != ss_ao::AO_OFF) {
+    ok = ps(&g_r.ao_gtao_ps) && ps(&g_r.ao_blur_ps) && ps(&g_r.ao_comp_ps);
+    if (!ok) ss_log("[postfx] GTAO's shaders could not be made");
   }
   if (!ok) {
     SafeRelease(decl);
@@ -751,15 +807,16 @@ bool EnsureShaders(IDirect3DDevice9* d) {
     if (g_next) {  // a switch under way: the new mode at once (nothing of the old is on screen any more)
       g_aa = g_next_mode.aa;
       g_sharpen = g_next_sharpen;
+      g_ao = g_next_mode.ao;
     }
     Cancel(g_job);  // asked for again (TAA's formats are the device's)
     Cancel(g_next);
   }
   if (g_r.failed) return false;
   if (g_r.decl) return true;
-  if (!g_job || !g_job_mode.Same(g_aa, g_sharpen)) {
+  if (!g_job || !g_job_mode.Same(g_aa, g_sharpen, g_ao)) {
     Cancel(g_job);
-    g_job_mode = ModeFor(d, g_aa, g_sharpen);
+    g_job_mode = ModeFor(d, g_aa, g_sharpen, g_ao);
     g_job = Submit(g_job_mode);
     g_job_frame = g_frame_no;
   }
@@ -768,11 +825,11 @@ bool EnsureShaders(IDirect3DDevice9* d) {
   if (!Build(d, g_job_mode, *g_job)) {
     ReleaseAll();
     g_r.failed = true;
-    ss_log("[postfx] anti-aliasing and sharpening stay off");
+    ss_log("[postfx] anti-aliasing, sharpening and ambient occlusion stay off");
     return false;
   }
-  ss_log("[postfx] shaders ready for aa %s, sharpen %.2f: the passes run from frame %u (asked for at frame %u, %lu ms ago; "
-         "objects made in %lu ms on the render thread)", AaName(g_aa), g_sharpen, g_frame_no, g_job_frame,
+  ss_log("[postfx] shaders ready for aa %s, sharpen %.2f, ao %s: the passes run from frame %u (asked for at frame %u, %lu ms ago; "
+         "objects made in %lu ms on the render thread)", AaName(g_aa), g_sharpen, ss_ao::QualityName(g_ao), g_frame_no, g_job_frame,
          static_cast<unsigned long>(GetTickCount() - g_job->submitted), static_cast<unsigned long>(GetTickCount() - t0));
   return true;
 }
@@ -784,22 +841,25 @@ void TakeChange(IDirect3DDevice9* d) {
   if (InterlockedExchange(&g_want_changed, 0)) {
     const int aa = static_cast<int>(g_want_aa);
     const float sh = g_want_sharpen;
-    ss_log("[postfx] from the settings menu: aa %s, sharpen %.2f (frame %u)", AaName(aa), sh, g_frame_no);
-    if (g_next_mode.Same(aa, sh) && g_next) {
+    const int ao = static_cast<int>(g_want_ao);
+    ss_log("[postfx] from the settings menu: aa %s, sharpen %.2f, ao %s (frame %u)", AaName(aa), sh, ss_ao::QualityName(ao), g_frame_no);
+    if (g_next_mode.Same(aa, sh, ao) && g_next) {
       g_next_sharpen = sh;  // the switch under way already makes these passes
     } else {
       Cancel(g_next);
-      if ((aa == g_aa && (sh > 0.0f) == (g_sharpen > 0.0f)) || (aa == AA_OFF && sh <= 0.0f) || !g_r.decl || g_r.failed) {
-        if (aa != g_aa || (sh > 0.0f) != (g_sharpen > 0.0f)) ReleaseAll();
+      if ((aa == g_aa && (sh > 0.0f) == (g_sharpen > 0.0f) && ao == g_ao) ||
+          (aa == AA_OFF && sh <= 0.0f && ao == ss_ao::AO_OFF) || !g_r.decl || g_r.failed) {
+        if (aa != g_aa || (sh > 0.0f) != (g_sharpen > 0.0f) || ao != g_ao) ReleaseAll();
         g_aa = aa;
         g_sharpen = sh;
+        g_ao = ao;
       } else {
-        g_next_mode = ModeFor(d, aa, sh);
+        g_next_mode = ModeFor(d, aa, sh, ao);
         g_next_sharpen = sh;
         g_next = Submit(g_next_mode);
         g_job_frame = g_frame_no;
-        ss_log("[postfx] aa %s, sharpen %.2f compiles on the worker; aa %s, sharpen %.2f stays on screen until then", AaName(aa), sh,
-               AaName(g_aa), g_sharpen);
+        ss_log("[postfx] aa %s, sharpen %.2f, ao %s compiles on the worker; aa %s, sharpen %.2f, ao %s stays on screen until then",
+               AaName(aa), sh, ss_ao::QualityName(ao), AaName(g_aa), g_sharpen, ss_ao::QualityName(g_ao));
       }
     }
   }
@@ -811,6 +871,7 @@ void TakeChange(IDirect3DDevice9* d) {
     g_next.reset();
     g_aa = g_job_mode.aa;
     g_sharpen = g_next_sharpen;
+    g_ao = g_job_mode.ao;
   }
 }
 
@@ -823,6 +884,8 @@ bool EnsureTargets(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT f) {
   if (g_r.copy && g_r.w == w && g_r.h == h && g_r.fmt == f) return true;
   ReleaseDefaultPool();
   // TAA's sharpening reads the history itself: no intermediate. taa_high: SMAA's result, which the resolve reads.
+  // AO buffers (ao_a, ao_b, ao_vb_*, ao_lit, ao_scene) are allocated lazily by EnsureAoBuffers / ApplyPasses so
+  // pre-particle AO never wastes VRAM on ao_scene or fights EnsureTargets over half-res dimensions.
   const bool two = g_aa == AA_TAA_HIGH || (g_aa != AA_OFF && g_aa != AA_TAA && g_sharpen > 0.0f);
   const bool smaa = g_aa == AA_SMAA || g_aa == AA_TAA_HIGH;
   const D3DFORMAT hf = g_r.taa_hist_fmt != D3DFMT_UNKNOWN ? g_r.taa_hist_fmt : f;
@@ -840,7 +903,8 @@ bool EnsureTargets(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT f) {
   g_r.w = w;
   g_r.h = h;
   g_r.fmt = f;
-  ss_log("[postfx] targets made at %ux%u (format %d)", w, h, f);
+  ss_log("[postfx] targets made at %ux%u (format %d)%s", w, h, f,
+         g_ao != ss_ao::AO_OFF ? (g_r.ao_fmt == D3DFMT_G16R16F ? "; AO half-res G16R16F" : "; AO half-res A8R8G8B8") : "");
   return true;
 }
 
@@ -848,14 +912,18 @@ struct Vertex {
   float x, y, z, w, u, v;
 };
 
-// One full-screen pass into `target`; the quad is moved by half a pixel so that texel centres meet pixel centres.
-void Pass(IDirect3DDevice9* d, IDirect3DSurface9* target, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps) {
+// One full-screen pass into `target` of size tw x th; the quad is moved by half a pixel so texel centres meet pixel centres.
+void PassSized(IDirect3DDevice9* d, IDirect3DSurface9* target, UINT tw, UINT th, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps) {
   d->SetRenderTarget(0, target);  // also sets the viewport to the whole target
   d->SetVertexShader(vs);
   d->SetPixelShader(ps);
-  const float dx = -1.0f / g_r.w, dy = 1.0f / g_r.h;
+  const float dx = -1.0f / tw, dy = 1.0f / th;
   const Vertex q[4] = {{-1 + dx, 1 + dy, 0, 1, 0, 0}, {1 + dx, 1 + dy, 0, 1, 1, 0}, {-1 + dx, -1 + dy, 0, 1, 0, 1}, {1 + dx, -1 + dy, 0, 1, 1, 1}};
   d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, q, sizeof(Vertex));
+}
+
+void Pass(IDirect3DDevice9* d, IDirect3DSurface9* target, IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps) {
+  PassSized(d, target, g_r.w, g_r.h, vs, ps);
 }
 
 void Sampler(IDirect3DDevice9* d, DWORD s, IDirect3DBaseTexture9* t, bool linear) {
@@ -977,8 +1045,8 @@ const char* ModeName(int m) {
 
 void GpuFlush(const char* why) {
   if (g_gt.n)
-    ss_log("[postfx] GPU (timestamps, %u samples, %s) aa %s, sharpen %.2f: copy + edges %.3f ms, all passes %.3f ms", g_gt.n, why,
-           ModeName(g_gt.mode), g_sharpen, g_gt.edge / g_gt.n, g_gt.all / g_gt.n);
+    ss_log("[postfx] GPU (timestamps, %u samples, %s) aa %s, sharpen %.2f, ao %s: copy + edges %.3f ms, all passes %.3f ms", g_gt.n, why,
+           ModeName(g_gt.mode), g_sharpen, ss_ao::QualityName(g_ao), g_gt.edge / g_gt.n, g_gt.all / g_gt.n);
   g_gt.edge = g_gt.all = 0;
   g_gt.n = 0;
 }
@@ -1124,6 +1192,22 @@ uintptr_t TaaCamera(const char** why) {
     *why = "the view's camera is not a plain perspective one";
     return 0;
   }
+  return cam;
+}
+
+// Active perspective camera for GTAO: works in both single-view (views == 1) and split-screen (views == 2,
+// returning View 0 or View 1 according to mgr+0xC).
+uintptr_t AoCamera(uint32_t* out_views = nullptr, uint32_t* out_idx = nullptr) {
+  if (!TaaCodeOk()) return 0;
+  const uintptr_t mgr = Rd(kViewMgr);
+  if (!mgr || !Readable(mgr, kViewCams + 2 * kCamSize)) return 0;
+  const uint32_t views = Rd(mgr + 8) == 1 ? 1 : Rd(mgr), idx = Rd(mgr + 0xC);
+  if (views < 1 || views > 2 || idx >= views) return 0;
+  const uintptr_t cam = mgr + kViewCams + idx * kCamSize;
+  const uint8_t* flags = reinterpret_cast<const uint8_t*>(cam);
+  if (flags[kCamOrtho] || flags[kCamCustom]) return 0;
+  if (out_views) *out_views = views;
+  if (out_idx) *out_idx = idx;
   return cam;
 }
 
@@ -1624,10 +1708,318 @@ bool Apply(IDirect3DDevice9* d, IDirect3DSurface9* f) {
   return ok;
 }
 
-// The passes over the final target `f`: copy it, then FXAA or SMAA and/or sharpening, the result back into `f`.
+bool MakeQuadVb(IDirect3DDevice9* d, UINT tw, UINT th, IDirect3DVertexBuffer9** out) {
+  IDirect3DVertexBuffer9* vb = nullptr;
+  if (FAILED(d->CreateVertexBuffer(sizeof(Vertex) * 4, D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &vb, nullptr)) || !vb)
+    return false;
+  void* dst = nullptr;
+  if (FAILED(vb->Lock(0, sizeof(Vertex) * 4, &dst, 0)) || !dst) {
+    vb->Release();
+    return false;
+  }
+  const float dx = -1.0f / tw, dy = 1.0f / th;
+  const Vertex q[4] = {{-1 + dx, 1 + dy, 0, 1, 0, 0}, {1 + dx, 1 + dy, 0, 1, 1, 0},
+                       {-1 + dx, -1 + dy, 0, 1, 0, 1}, {1 + dx, -1 + dy, 0, 1, 1, 1}};
+  memcpy(dst, q, sizeof q);
+  vb->Unlock();
+  *out = vb;
+  return true;
+}
+
+void PassVb(IDirect3DDevice9* d, IDirect3DSurface9* target, IDirect3DVertexBuffer9* vb,
+            IDirect3DVertexShader9* vs, IDirect3DPixelShader9* ps) {
+  d->SetRenderTarget(0, target);
+  d->SetVertexShader(vs);
+  d->SetPixelShader(ps);
+  d->SetStreamSource(0, vb, 0, sizeof(Vertex));
+  d->DrawPrimitive(D3DPT_TRIANGLESTRIP, 0, 2);
+}
+
+bool EnsureAoBuffers(IDirect3DDevice9* d, UINT full_w, UINT full_h) {
+  UINT half_w = 0, half_h = 0;
+  ss_ao::HalfSize(full_w, full_h, &half_w, &half_h);
+  if (g_r.ao_a && g_r.ao_b && g_r.ao_vb_half && g_r.ao_vb_full &&
+      g_r.ao_full_w == full_w && g_r.ao_full_h == full_h && g_r.ao_w == half_w && g_r.ao_h == half_h)
+    return true;
+  SafeRelease(g_r.ao_a);
+  SafeRelease(g_r.ao_b);
+  SafeRelease(g_r.ao_vb_half);
+  SafeRelease(g_r.ao_vb_full);
+  g_r.ao_w = g_r.ao_h = g_r.ao_full_w = g_r.ao_full_h = 0;
+  if (!MakeTarget(d, half_w, half_h, g_r.ao_fmt, &g_r.ao_a) ||
+      !MakeTarget(d, half_w, half_h, g_r.ao_fmt, &g_r.ao_b) ||
+      !MakeQuadVb(d, half_w, half_h, &g_r.ao_vb_half) ||
+      !MakeQuadVb(d, full_w, full_h, &g_r.ao_vb_full)) {
+    SafeRelease(g_r.ao_a);
+    SafeRelease(g_r.ao_b);
+    SafeRelease(g_r.ao_vb_half);
+    SafeRelease(g_r.ao_vb_full);
+    return false;
+  }
+  g_r.ao_w = half_w;
+  g_r.ao_h = half_h;
+  g_r.ao_full_w = full_w;
+  g_r.ao_full_h = full_h;
+  return true;
+}
+
+bool EnsureAoLitTargets(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT fmt) {
+  if (!EnsureAoBuffers(d, w, h)) return false;
+  if (g_r.ao_lit && g_r.ao_lit_w == w && g_r.ao_lit_h == h && g_r.ao_lit_fmt == fmt) return true;
+  SafeRelease(g_r.ao_lit);
+  g_r.ao_lit_w = g_r.ao_lit_h = 0;
+  g_r.ao_lit_fmt = D3DFMT_UNKNOWN;
+  if (!MakeTarget(d, w, h, fmt, &g_r.ao_lit)) return false;
+  g_r.ao_lit_w = w;
+  g_r.ao_lit_h = h;
+  g_r.ao_lit_fmt = fmt;
+  return true;
+}
+
+// Half-resolution GTAO + separable depth-aware bilateral blur + full-resolution bilateral composite into `out`.
+// Supports both full-screen (single view) and sub-viewport (horizontal & vertical split-screen) rendering via `vp`.
+bool ApplyAo(IDirect3DDevice9* d, IDirect3DTexture9* scene_tex, IDirect3DTexture9* depth, IDirect3DSurface9* out,
+             UINT full_w, UINT full_h, bool linear_hdr, const D3DVIEWPORT9* vp = nullptr) {
+  if (!scene_tex || !depth || !g_r.ao_gtao_ps || !g_r.ao_blur_ps || !g_r.ao_comp_ps || !out) return false;
+  if (!EnsureAoBuffers(d, full_w, full_h)) return false;
+  uint32_t views = 1, cam_idx = 0;
+  const uintptr_t cam = AoCamera(&views, &cam_idx);
+  if (!cam) return false;
+  float P[16];
+  memcpy(P, reinterpret_cast<const void*>(cam + kCamProj), sizeof P);
+  ss_ao::ProjParams proj;
+  if (!ss_ao::ExtractProj(P, &proj)) return false;
+
+  // Active viewport bounds inside [0..full_w] x [0..full_h] (full target in single-player or half-sized split buffers,
+  // or top/bottom / left/right half when split-screen draws into a shared full-size buffer).
+  UINT vx = 0, vy = 0, vw = full_w, vh = full_h;
+  if (vp && vp->Width >= 16 && vp->Height >= 16 && vp->X < full_w && vp->Y < full_h) {
+    vx = vp->X;
+    vy = vp->Y;
+    vw = (vx + vp->Width <= full_w) ? vp->Width : (full_w - vx);
+    vh = (vy + vp->Height <= full_h) ? vp->Height : (full_h - vy);
+  }
+  const bool is_sub_vp = vx > 0 || vy > 0 || vw < full_w || vh < full_h;
+  const float inv_fw = 1.0f / full_w, inv_fh = 1.0f / full_h;
+  const float vp_min_u = vx * inv_fw, vp_min_v = vy * inv_fh;
+  const float vp_max_u = (vx + vw) * inv_fw, vp_max_v = (vy + vh) * inv_fh;
+  const float vp_w_n = vw * inv_fw, vp_h_n = vh * inv_fh;
+
+  const UINT hx0 = vx / 2, hy0 = vy / 2;
+  const UINT hx1 = ((vx + vw + 1) / 2) <= g_r.ao_w ? ((vx + vw + 1) / 2) : g_r.ao_w;
+  const UINT hy1 = ((vy + vh + 1) / 2) <= g_r.ao_h ? ((vy + vh + 1) / 2) : g_r.ao_h;
+  const float half_min_u = (hx0 + 0.5f) / g_r.ao_w;
+  const float half_min_v = (hy0 + 0.5f) / g_r.ao_h;
+  const float half_max_u = ((hx1 > hx0 ? hx1 : hx0 + 1) - 0.5f) / g_r.ao_w;
+  const float half_max_v = ((hy1 > hy0 ? hy1 : hy0 + 1) - 0.5f) / g_r.ao_h;
+  const RECT half_sc = {static_cast<LONG>(hx0), static_cast<LONG>(hy0), static_cast<LONG>(hx1), static_cast<LONG>(hy1)};
+  const RECT full_sc = {static_cast<LONG>(vx), static_cast<LONG>(vy), static_cast<LONG>(vx + vw), static_cast<LONG>(vy + vh)};
+
+  IDirect3DSurface9 *sa = nullptr, *sb = nullptr;
+  g_r.ao_a->GetSurfaceLevel(0, &sa);
+  g_r.ao_b->GetSurfaceLevel(0, &sb);
+  if (!sa || !sb) {
+    SafeRelease(sa);
+    SafeRelease(sb);
+    return false;
+  }
+
+  const ss_ao::Preset pr = ss_ao::PresetFor(g_ao);
+  const bool packed_z = g_r.ao_fmt != D3DFMT_G16R16F;
+  const float enc_scale = packed_z ? 0.5f : 0.0f;   // A8R8G8B8 fallback maps invZ in [0..2] -> [0..1]
+  const float dec_scale = packed_z ? 2.0f : 0.0f;
+  // Static 4x4 spatial noise: rotating it per frame without a dedicated AO temporal history causes shimmering on
+  // particles, motion blur and disoccluded edges where TAA discards history.
+  const float phase = 0.0f;
+
+  if (is_sub_vp) {
+    d->SetRenderState(D3DRS_SCISSORTESTENABLE, TRUE);
+    d->SetScissorRect(&half_sc);
+  }
+
+  // 1: Half-res GTAO
+  const float c_gtao[28] = {
+      inv_fw, inv_fh, 1.0f / g_r.ao_w, 1.0f / g_r.ao_h,
+      proj.inv_p0, proj.inv_p5, proj.p10, proj.p14,
+      pr.radius, 1.0f / (pr.radius * pr.radius), pr.strength, pr.far_fade,
+      proj.p0 * 0.5f, proj.p5 * 0.5f, pr.max_rad_uv, phase,
+      enc_scale, 0.0f, 0.0f, 0.0f,
+      vp_min_u, vp_min_v, vp_max_u, vp_max_v,
+      1.0f / vp_w_n, 1.0f / vp_h_n, vp_w_n, vp_h_n,
+  };
+  d->SetPixelShaderConstantF(0, c_gtao, 7);
+  Sampler(d, 5, depth, false);
+  PassVb(d, sa, g_r.ao_vb_half, g_r.quad_vs, g_r.ao_gtao_ps);
+  Sampler(d, 5, nullptr, false);
+
+  // 2: Separable bilateral blur (horizontal, then vertical)
+  const float c_blur_h[8] = {
+      1.0f / g_r.ao_w, 0.0f, 0.06f, dec_scale,
+      half_min_u, half_min_v, half_max_u, half_max_v,
+  };
+  d->SetPixelShaderConstantF(0, c_blur_h, 2);
+  Sampler(d, 0, g_r.ao_a, false);
+  PassVb(d, sb, g_r.ao_vb_half, g_r.quad_vs, g_r.ao_blur_ps);
+
+  const float c_blur_v[8] = {
+      0.0f, 1.0f / g_r.ao_h, 0.06f, dec_scale,
+      half_min_u, half_min_v, half_max_u, half_max_v,
+  };
+  d->SetPixelShaderConstantF(0, c_blur_v, 2);
+  Sampler(d, 0, g_r.ao_b, false);
+  PassVb(d, sa, g_r.ao_vb_half, g_r.quad_vs, g_r.ao_blur_ps);
+
+  // 3: Full-res bilateral upsample + linear-light composite
+  if (is_sub_vp) d->SetScissorRect(&full_sc);
+  const float c_comp[16] = {
+      1.0f / g_r.ao_w, 1.0f / g_r.ao_h, float(g_r.ao_w), float(g_r.ao_h),
+      proj.p10, proj.p14, dec_scale, (!linear_hdr && g_aa == AA_OFF && g_sharpen <= 0.0f) ? DitherStep(out) : 0.0f,
+      linear_hdr ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f,
+      half_min_u, half_min_v, half_max_u, half_max_v,
+  };
+  d->SetPixelShaderConstantF(0, c_comp, 4);
+  Sampler(d, 0, scene_tex, false);
+  Sampler(d, 1, g_r.ao_a, false);
+  Sampler(d, 5, depth, false);
+  PassVb(d, out, g_r.ao_vb_full, g_r.quad_vs, g_r.ao_comp_ps);
+  Sampler(d, 0, nullptr, false);
+  Sampler(d, 1, nullptr, false);
+  Sampler(d, 5, nullptr, false);
+
+  SafeRelease(sa);
+  SafeRelease(sb);
+  static bool said_hdr = false, said_sdr = false, said_split[2] = {};
+  if (views == 2 && cam_idx < 2 && !said_split[cam_idx]) {
+    said_split[cam_idx] = true;
+    ss_log("[postfx] GTAO: split-screen view %u/%u occluded %s (%s, tex %ux%u, vp %u,%u %ux%u)",
+           cam_idx + 1, views, linear_hdr ? "pre-particles in linear HDR" : "post-grade fallback",
+           ss_ao::QualityName(g_ao), full_w, full_h, vx, vy, vw, vh);
+  } else if (views == 1 && linear_hdr && !said_hdr) {
+    said_hdr = true;
+    ss_log("[postfx] GTAO: first frame occluded pre-particles in linear HDR (%s, %ux%u, half-res %ux%u)",
+           ss_ao::QualityName(g_ao), full_w, full_h, g_r.ao_w, g_r.ao_h);
+  } else if (views == 1 && !linear_hdr && !said_sdr) {
+    said_sdr = true;
+    ss_log("[postfx] GTAO: first frame occluded post-grade fallback (%s, %ux%u, half-res %ux%u)",
+           ss_ao::QualityName(g_ao), full_w, full_h, g_r.ao_w, g_r.ao_h);
+  }
+  return true;
+}
+
+// Runs GTAO on the game's linear HDR lit scene right before LowResParticleLightComposite so smoke, fire, DoF and
+// motion blur composite cleanly on top of the occluded geometry. Saves and restores only the exact D3D9 states
+// modified by the AO passes (no D3DSBT_ALL and no DrawPrimitiveUP) so mid-frame vertex/stream state stays intact.
+bool ApplyAoLit(IDirect3DDevice9* d, IDirect3DTexture9* lit) {
+  if (!lit || g_ao == ss_ao::AO_OFF) return false;
+  D3DSURFACE_DESC ldesc{};
+  if (FAILED(lit->GetLevelDesc(0, &ldesc)) || ldesc.Width < 16 || ldesc.Height < 16) return false;
+  if (!EnsureShaders(d) || !EnsureAoLitTargets(d, ldesc.Width, ldesc.Height, ldesc.Format)) return false;
+
+  IDirect3DSurface9* ao_lit_surf = nullptr;
+  g_r.ao_lit->GetSurfaceLevel(0, &ao_lit_surf);
+  if (!ao_lit_surf) return false;
+
+  static DWORD nrt = 0;
+  if (!nrt) {
+    D3DCAPS9 caps;
+    nrt = SUCCEEDED(d->GetDeviceCaps(&caps)) ? caps.NumSimultaneousRTs : 1;
+    if (nrt > 4) nrt = 4;
+    if (nrt < 1) nrt = 1;
+  }
+
+  IDirect3DSurface9* ds = nullptr;
+  d->GetDepthStencilSurface(&ds);
+  IDirect3DTexture9* depth = DepthFor(ds, ldesc.Width, ldesc.Height);
+  if (!depth) {
+    SafeRelease(ds);
+    SafeRelease(ao_lit_surf);
+    return false;
+  }
+
+  static constexpr D3DRENDERSTATETYPE kRs[] = {
+      D3DRS_ZENABLE, D3DRS_ZWRITEENABLE, D3DRS_ALPHABLENDENABLE, D3DRS_SEPARATEALPHABLENDENABLE,
+      D3DRS_ALPHATESTENABLE, D3DRS_STENCILENABLE, D3DRS_TWOSIDEDSTENCILMODE, D3DRS_CULLMODE,
+      D3DRS_FILLMODE, D3DRS_SCISSORTESTENABLE, D3DRS_CLIPPLANEENABLE, D3DRS_COLORWRITEENABLE,
+      D3DRS_SRGBWRITEENABLE, D3DRS_FOGENABLE,
+  };
+  static constexpr DWORD kRsVal[] = {
+      D3DZB_FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, D3DCULL_NONE,
+      D3DFILL_SOLID, FALSE, 0, 0xF, FALSE, FALSE,
+  };
+  static constexpr DWORD kSmpSlots[] = {0, 1, 5};
+  static constexpr D3DSAMPLERSTATETYPE kSmpTypes[] = {
+      D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV, D3DSAMP_MINFILTER, D3DSAMP_MAGFILTER,
+      D3DSAMP_MIPFILTER, D3DSAMP_MIPMAPLODBIAS, D3DSAMP_MAXMIPLEVEL, D3DSAMP_SRGBTEXTURE,
+  };
+
+  IDirect3DSurface9* rt[4] = {};
+  for (DWORD i = 0; i < nrt; ++i) d->GetRenderTarget(i, &rt[i]);
+  D3DVIEWPORT9 vp{};
+  const bool has_vp = SUCCEEDED(d->GetViewport(&vp));
+  RECT prev_scissor{};
+  const bool has_scissor = SUCCEEDED(d->GetScissorRect(&prev_scissor));
+  IDirect3DVertexShader9* prev_vs = nullptr;
+  IDirect3DPixelShader9* prev_ps = nullptr;
+  IDirect3DVertexDeclaration9* prev_decl = nullptr;
+  IDirect3DVertexBuffer9* prev_vb = nullptr;
+  UINT prev_off = 0, prev_stride = 0;
+  d->GetVertexShader(&prev_vs);
+  d->GetPixelShader(&prev_ps);
+  d->GetVertexDeclaration(&prev_decl);
+  d->GetStreamSource(0, &prev_vb, &prev_off, &prev_stride);
+  float prev_psc[28] = {};
+  d->GetPixelShaderConstantF(0, prev_psc, 7);
+  DWORD prev_rs[sizeof(kRs) / sizeof(kRs[0])] = {};
+  for (size_t i = 0; i < sizeof(kRs) / sizeof(kRs[0]); ++i) d->GetRenderState(kRs[i], &prev_rs[i]);
+  IDirect3DBaseTexture9* prev_tex[3] = {};
+  DWORD prev_smp[3][8] = {};
+  for (size_t si = 0; si < 3; ++si) {
+    d->GetTexture(kSmpSlots[si], &prev_tex[si]);
+    for (size_t ti = 0; ti < 8; ++ti) d->GetSamplerState(kSmpSlots[si], kSmpTypes[ti], &prev_smp[si][ti]);
+  }
+
+  ++ss_own_drawing;
+  for (DWORD i = 1; i < nrt; ++i) d->SetRenderTarget(i, nullptr);
+  d->SetDepthStencilSurface(nullptr);
+  for (size_t i = 0; i < sizeof(kRs) / sizeof(kRs[0]); ++i) d->SetRenderState(kRs[i], kRsVal[i]);
+  d->SetVertexDeclaration(g_r.decl);
+
+  const bool ok = ApplyAo(d, lit, depth, ao_lit_surf, ldesc.Width, ldesc.Height, true, has_vp ? &vp : nullptr);
+
+  for (DWORD i = 0; i < nrt; ++i) d->SetRenderTarget(i, rt[i]);
+  d->SetDepthStencilSurface(ds);
+  if (has_vp) d->SetViewport(&vp);
+  if (has_scissor) d->SetScissorRect(&prev_scissor);
+  d->SetStreamSource(0, prev_vb, prev_off, prev_stride);
+  d->SetVertexDeclaration(prev_decl);
+  d->SetVertexShader(prev_vs);
+  d->SetPixelShader(prev_ps);
+  d->SetPixelShaderConstantF(0, prev_psc, 7);
+  for (size_t i = 0; i < sizeof(kRs) / sizeof(kRs[0]); ++i) d->SetRenderState(kRs[i], prev_rs[i]);
+  for (size_t si = 0; si < 3; ++si) {
+    d->SetTexture(kSmpSlots[si], prev_tex[si]);
+    for (size_t ti = 0; ti < 8; ++ti) d->SetSamplerState(kSmpSlots[si], kSmpTypes[ti], prev_smp[si][ti]);
+  }
+  --ss_own_drawing;
+
+  for (auto& t : prev_tex) SafeRelease(t);
+  SafeRelease(prev_vb);
+  SafeRelease(prev_decl);
+  SafeRelease(prev_vs);
+  SafeRelease(prev_ps);
+  for (DWORD i = 0; i < nrt; ++i) SafeRelease(rt[i]);
+  SafeRelease(ds);
+  SafeRelease(ao_lit_surf);
+  return ok;
+}
+
+uint32_t g_ao_lit_mask = 0;  // bitmask of camera views (0, 1) where pre-particle linear HDR GTAO already ran this frame
+
+// The passes over the final target `f`: copy it, then optional GTAO (fallback if not done pre-particles), FXAA/SMAA/TAA and/or sharpening, back into `f`.
 bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
   TakeChange(d);
-  if (g_aa == AA_OFF && g_sharpen <= 0.0f) return false;  // both turned off in the menu: the hooks pass the frame on
+  const bool need_post_ao = g_ao != ss_ao::AO_OFF && g_ao_lit_mask == 0;
+  if (g_aa == AA_OFF && g_sharpen <= 0.0f && !need_post_ao) return false;  // nothing left to run on the graded frame
   D3DSURFACE_DESC desc;
   if (FAILED(f->GetDesc(&desc)) || desc.MultiSampleType != D3DMULTISAMPLE_NONE || !(desc.Usage & D3DUSAGE_RENDERTARGET)) return false;
   if (!EnsureShaders(d) || !EnsureTargets(d, desc.Width, desc.Height, desc.Format)) return false;
@@ -1672,6 +2064,7 @@ bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
     } else if (g_aa == AA_SMAA) {
       SayPred(0, g_pred ? "colour only (the predicated pass is not there)" : "colour only (smaa_predication = false)");
     }
+    if (!depth && need_post_ao) depth = DepthFor(ds, g_r.w, g_r.h);
     if (timed) GpuStamp(d, 0);
     ok = SUCCEEDED(d->StretchRect(f, nullptr, copy, nullptr, D3DTEXF_NONE));
   }
@@ -1697,17 +2090,31 @@ bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
 
     const float texel[4] = {1.0f / g_r.w, 1.0f / g_r.h, g_sharpen, 0.0f};
     const float metrics[4] = {1.0f / g_r.w, 1.0f / g_r.h, float(g_r.w), float(g_r.h)};
+    IDirect3DTexture9* scene_in = g_r.copy;
+    if (need_post_ao && depth) {
+      const bool ao_only = g_aa == AA_OFF && g_sharpen <= 0.0f;
+      if (ao_only) {
+        ApplyAo(d, g_r.copy, depth, f, g_r.w, g_r.h, false);
+      } else {
+        if (!g_r.ao_scene) MakeTarget(d, g_r.w, g_r.h, g_r.fmt, &g_r.ao_scene);
+        IDirect3DSurface9* ao_scene_surf = nullptr;
+        if (g_r.ao_scene && SUCCEEDED(g_r.ao_scene->GetSurfaceLevel(0, &ao_scene_surf)) && ao_scene_surf) {
+          if (ApplyAo(d, g_r.copy, depth, ao_scene_surf, g_r.w, g_r.h, false)) scene_in = g_r.ao_scene;
+          ao_scene_surf->Release();
+        }
+      }
+    }
     IDirect3DSurface9* aa_out = g_sharpen > 0.0f ? mid : f;  // the AA result, sharpened after when asked
     bool aa_done = g_aa != AA_OFF;  // false: the AA wrote nothing (TAA could not resolve this frame)
     IDirect3DTexture9* aa_tex = nullptr;  // TAA: its result (the history), which the sharpening reads
-    // SMAA 1x of g_r.copy into `to` (z: the depth for the predicated edge pass, or nullptr).
-    auto smaa = [&](IDirect3DTexture9* z, IDirect3DSurface9* to, bool stamp) {
+    // SMAA 1x of `src` into `to` (z: the depth for the predicated edge pass, or nullptr).
+    auto smaa = [&](IDirect3DTexture9* src, IDirect3DTexture9* z, IDirect3DSurface9* to, bool stamp) {
       d->SetVertexShaderConstantF(0, metrics, 1);
       d->SetPixelShaderConstantF(0, metrics, 1);
       // 1: luma edges (the shader discards where there are none, so the target is cleared first)
       d->SetRenderTarget(0, edges);
       d->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.0f, 0);
-      Sampler(d, 0, g_r.copy, true);
+      Sampler(d, 0, src, true);
       if (z) Sampler(d, 5, z, false);
       Pass(d, edges, g_r.smaa_vs[0], z ? g_r.smaa_pred_ps : g_r.smaa_ps[0]);
       if (z) Sampler(d, 5, nullptr, false);
@@ -1727,7 +2134,7 @@ bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
     };
     if (g_aa == AA_FXAA) {
       d->SetPixelShaderConstantF(0, texel, 1);
-      Sampler(d, 0, g_r.copy, true);
+      Sampler(d, 0, scene_in, true);
       Pass(d, aa_out, g_r.quad_vs, g_r.fxaa_ps);
     } else if (g_aa == AA_SMAA) {
       // Test aid (SS_SMAA_AB_AT="150,200"): at those seconds, one frame is anti-aliased both ways and saved before the
@@ -1737,13 +2144,13 @@ bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
         char name[64];
         snprintf(name, sizeof name, "smaa-%d-none", ab);
         ss_testshot_surface(d, copy, name);
-        smaa(nullptr, aa_out, timed);
+        smaa(scene_in, nullptr, aa_out, timed);
         snprintf(name, sizeof name, "smaa-%d-colour", ab);
         ss_testshot_surface(d, aa_out, name);
         snprintf(name, sizeof name, "smaa-%d-edges-colour", ab);
         ss_testshot_surface(d, edges, name);
       }
-      smaa(depth, aa_out, timed);
+      smaa(scene_in, depth, aa_out, timed);
       if (ab >= 0) {
         char name[64];
         snprintf(name, sizeof name, "smaa-%d-depth", ab);
@@ -1752,19 +2159,25 @@ bool ApplyPasses(IDirect3DDevice9* d, IDirect3DSurface9* f) {
         ss_testshot_surface(d, edges, name);
       }
     } else if (g_aa == AA_TAA) {
-      aa_done = TaaResolve(d, g_r.copy, depth, g_sharpen > 0.0f ? nullptr : f, timed, &aa_tex);
+      aa_done = TaaResolve(d, scene_in, depth, g_sharpen > 0.0f ? nullptr : f, timed, &aa_tex);
     } else if (g_aa == AA_TAA_HIGH) {
       // SMAA 1x of the jittered picture into the intermediate, which the resolve then takes as the current picture.
       // (No depth: no resolve either; the picture is left as it is, as with taa.)
-      if (depth) smaa(g_pred && g_r.smaa_pred_ps ? depth : nullptr, mid, false);
+      if (depth) smaa(scene_in, g_pred && g_r.smaa_pred_ps ? depth : nullptr, mid, false);
       aa_done = TaaResolve(d, g_r.mid, depth, g_sharpen > 0.0f ? nullptr : f, timed, &aa_tex);
     }
     if (g_sharpen > 0.0f) {
       d->SetPixelShaderConstantF(0, texel, 1);
       const float dith[4] = {DitherStep(f), 0.0f, 0.0f, 0.0f};
       d->SetPixelShaderConstantF(1, dith, 1);
-      Sampler(d, 0, !aa_done ? g_r.copy : aa_tex ? aa_tex : g_r.mid, true);
+      Sampler(d, 0, !aa_done ? scene_in : aa_tex ? aa_tex : g_r.mid, true);
       Pass(d, f, g_r.quad_vs, g_r.cas_ps);
+    } else if (!aa_done && scene_in == g_r.ao_scene && g_r.ao_scene) {
+      IDirect3DSurface9* ao_scene_surf = nullptr;
+      if (SUCCEEDED(g_r.ao_scene->GetSurfaceLevel(0, &ao_scene_surf)) && ao_scene_surf) {
+        d->StretchRect(ao_scene_surf, nullptr, f, nullptr, D3DTEXF_NONE);
+        ao_scene_surf->Release();
+      }
     }
     if (timed) {
       if (g_aa != AA_SMAA && !(IsTaa(g_aa) && aa_done)) GpuStamp(d, 1);  // no edge pass: "copy + edges" reads as the copy and the passes
@@ -1826,7 +2239,8 @@ void Report() {
     if (g_cpu_jitter.n)
       snprintf(j, sizeof j, "; TAA's jitter choice %.3f / %.3f (%u frames)", g_cpu_jitter.sum / g_cpu_jitter.n * 1000,
                g_cpu_jitter.mx * 1000, g_cpu_jitter.n);
-    ss_log("[postfx] main thread (avg / max ms): the passes (aa %s, sharpen %.2f) %.3f / %.3f (%u frames)%s", AaName(g_aa), g_sharpen,
+    ss_log("[postfx] main thread (avg / max ms): the passes (aa %s, sharpen %.2f, ao %s) %.3f / %.3f (%u frames)%s",
+           AaName(g_aa), g_sharpen, ss_ao::QualityName(g_ao),
            g_cpu_passes.sum / g_cpu_passes.n * 1000, g_cpu_passes.mx * 1000, g_cpu_passes.n, j);
     g_cpu_passes = CpuPart();
     g_cpu_jitter = CpuPart();
@@ -1877,6 +2291,7 @@ HRESULT __attribute__((stdcall, force_align_arg_pointer)) EndSceneHook(IDirect3D
     // HDR (hdr.cpp): the scene pass when the frame had no split, then the mask pass on the finished frame.
     if (g_hdr) ss_hdr_frame_end(d, FinalSurface());
     g_frame_done = g_frame_display = false;
+    g_ao_lit_mask = 0;
     ++g_frame_no;
     if (g_gpu) GpuRead(d);
     Report();
@@ -1884,9 +2299,162 @@ HRESULT __attribute__((stdcall, force_align_arg_pointer)) EndSceneHook(IDirect3D
   return g_end_scene(d);
 }
 
+using DrawIndexedFn = HRESULT(__attribute__((stdcall)) *)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
+DrawIndexedFn g_draw_indexed = nullptr;
+
+// Identifies two game pixel shaders by their CTAB samplers (resolving deband.cpp's dither variant if active):
+//   1. LowResParticleLightComposite (has both particleTexture and sceneTexture): GTAO runs on sceneTexture right
+//      before this draw so particles (smoke, fire, dust), DoF and motion blur composite naturally on top.
+//   2. Colour grade (has color_cube_color_cube_texture): fallback split right after the grade and before the car's
+//      3D HUD cards when a frame has no particle composite.
+struct GradeEntry {
+  IDirect3DPixelShader9* ps = nullptr;
+  bool is_grade = false;
+  int lit_sampler = -1;
+};
+constexpr int kGradeCache = 64;
+GradeEntry g_grade_cache[kGradeCache];
+int g_grade_cache_n = 0;
+unsigned long g_grade_map_gen = 0;
+
+void ClearGradeCache() {
+  for (GradeEntry& e : g_grade_cache) e = {};
+  g_grade_cache_n = 0;
+}
+
+void InspectShaderCtab(const std::vector<uint32_t>& code, bool* is_grade, int* lit_sampler) {
+  *is_grade = false;
+  *lit_sampler = -1;
+  bool has_part = false;
+  int scene_reg = -1;
+  constexpr uint32_t kCtab = 0x42415443;  // 'CTAB'
+  for (size_t i = 1; i < code.size();) {
+    const uint32_t op = code[i];
+    if (op == 0x0000FFFF) break;
+    if ((op & 0xFFFF) != 0xFFFE) break;
+    const size_t words = (op >> 16) & 0x7FFF;
+    if (words >= 8 && i + 1 + words <= code.size() && code[i + 1] == kCtab) {
+      const uint8_t* t = reinterpret_cast<const uint8_t*>(&code[i + 2]);
+      const size_t size = (words - 1) * 4;
+      uint32_t count = 0, info = 0;
+      memcpy(&count, t + 12, 4);
+      memcpy(&info, t + 16, 4);
+      for (uint32_t k = 0; k < count && info + (k + 1) * 20 <= size; ++k) {
+        const uint8_t* e = t + info + k * 20;
+        uint32_t name = 0;
+        uint16_t reg_set = 0, reg_idx = 0;
+        memcpy(&name, e, 4);
+        memcpy(&reg_set, e + 4, 2);
+        memcpy(&reg_idx, e + 6, 2);
+        if (name >= size || !memchr(t + name, 0, size - name)) continue;
+        const char* s = reinterpret_cast<const char*>(t + name);
+        if (!strcmp(s, "color_cube_color_cube_texture")) *is_grade = true;
+        else if (reg_set == 3 && !strcmp(s, "LowResParticleLightComposite_particleTexture")) has_part = true;
+        else if (reg_set == 3 && !strcmp(s, "LowResParticleLightComposite_sceneTexture")) scene_reg = reg_idx;
+      }
+      if (has_part && scene_reg >= 0) *lit_sampler = scene_reg;
+      return;
+    }
+    i += 1 + words;
+  }
+}
+
+GradeEntry ClassifyShader(IDirect3DPixelShader9* ps) {
+  if (!ps) return {};
+  const unsigned long gen = ss_shader_map_gen;
+  if (gen != g_grade_map_gen) {
+    ClearGradeCache();
+    g_grade_map_gen = gen;
+  }
+  for (int i = 0; i < g_grade_cache_n; ++i)
+    if (g_grade_cache[i].ps == ps) return g_grade_cache[i];
+  IDirect3DPixelShader9* orig = static_cast<IDirect3DPixelShader9*>(ss_deband_original(ps));
+  GradeEntry res = {ps, false, -1};
+  UINT bytes = 0;
+  if (orig && SUCCEEDED(orig->GetFunction(nullptr, &bytes)) && bytes >= 8 && bytes <= 131072 && (bytes & 3) == 0) {
+    std::vector<uint32_t> code(bytes / 4);
+    if (SUCCEEDED(orig->GetFunction(code.data(), &bytes))) InspectShaderCtab(code, &res.is_grade, &res.lit_sampler);
+  }
+  const int slot = g_grade_cache_n < kGradeCache ? g_grade_cache_n++ : (kGradeCache - 1);
+  g_grade_cache[slot] = res;
+  return res;
+}
+
+bool IsLastSplitView(IDirect3DDevice9* d, IDirect3DSurface9* f) {
+  D3DVIEWPORT9 vp{};
+  D3DSURFACE_DESC desc{};
+  if (!d || !f || FAILED(d->GetViewport(&vp)) || FAILED(f->GetDesc(&desc))) return true;
+  // In split screen, View 0 draws to the top half (Y+H < desc.Height) or left half (X+W < desc.Width).
+  // Wait until View 1 reaches the bottom-right edge (or a full-target viewport is bound) before splitting.
+  return (vp.X + vp.Width >= desc.Width) && (vp.Y + vp.Height >= desc.Height);
+}
+
+HRESULT __attribute__((stdcall, force_align_arg_pointer)) DrawIndexedHook(IDirect3DDevice9* d, D3DPRIMITIVETYPE t, INT base, UINT minv, UINT numv, UINT start, UINT prims) {
+  if (g_ao == ss_ao::AO_OFF || g_frame_done || prims != 2 || ss_own_drawing != 0 || d != GameDevice())
+    return g_draw_indexed(d, t, base, minv, numv, start, prims);
+  IDirect3DSurface9* f = nullptr;
+  bool split = false;
+  IDirect3DTexture9* orig_lit = nullptr;
+  int lit_sampler = -1;
+  IDirect3DPixelShader9* ps = nullptr;
+  if (SUCCEEDED(d->GetPixelShader(&ps)) && ps) {
+    const GradeEntry info = ClassifyShader(ps);
+    if (info.lit_sampler >= 0) {
+      uint32_t views = 0, cam_idx = 0;
+      if (AoCamera(&views, &cam_idx) && (g_ao_lit_mask & (1u << cam_idx)) == 0) {
+        IDirect3DBaseTexture9* bt = nullptr;
+        if (SUCCEEDED(d->GetTexture(info.lit_sampler, &bt)) && bt) {
+          if (bt->GetType() == D3DRTYPE_TEXTURE) {
+            IDirect3DTexture9* lit = static_cast<IDirect3DTexture9*>(bt);
+            if (ApplyAoLit(d, lit)) {
+              g_ao_lit_mask |= (1u << cam_idx);
+              orig_lit = lit;
+              lit_sampler = info.lit_sampler;
+              ++ss_own_drawing;
+              d->SetTexture(lit_sampler, g_r.ao_lit);
+              --ss_own_drawing;
+            } else {
+              lit->Release();
+            }
+          } else {
+            bt->Release();
+          }
+        }
+      }
+    } else if (info.is_grade) {
+      IDirect3DSurface9* rt = nullptr;
+      if (SUCCEEDED(d->GetRenderTarget(0, &rt)) && rt) {
+        f = FinalSurface();
+        split = f && rt == f && IsLastSplitView(d, f);
+        rt->Release();
+      }
+    }
+    ps->Release();
+  }
+  const HRESULT hr = g_draw_indexed(d, t, base, minv, numv, start, prims);
+  if (orig_lit) {
+    ++ss_own_drawing;
+    d->SetTexture(lit_sampler, orig_lit);
+    --ss_own_drawing;
+    orig_lit->Release();
+    return hr;
+  }
+  if (split && SUCCEEDED(hr) && !g_frame_done) {
+    g_frame_done = true;
+    if (Apply(d, f)) {
+      ++g_n.under_ui;
+      if (!g_n.said_under_ui) ss_log("[postfx] first frame filtered under the UI (right after the colour grade, before the car's HUD cards)");
+      g_n.said_under_ui = true;
+    }
+    if (g_hdr) ss_hdr_scene(d, f);
+  }
+  return hr;
+}
+
 HRESULT __attribute__((stdcall, force_align_arg_pointer)) ResetHook(IDirect3DDevice9* d, D3DPRESENT_PARAMETERS* pp) {
   if (d == g_r.dev) ReleaseDefaultPool();  // default-pool objects and state blocks must be gone before a Reset
   ForgetDepth();
+  ClearGradeCache();
   if (g_hdr) ss_hdr_before_reset(d);
   return g_reset(d, pp);
 }
@@ -1959,6 +2527,19 @@ bool HookDevice() {
     if (!put(&vt[kSetVsConstSlot], vc, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_set_vs_const)))) {
       g_set_vs_const = nullptr;
       ss_log("[postfx] cannot write SetVertexShaderConstantF's slot (error %lu); TAA resolves without jitter", GetLastError());
+    }
+  }
+  // DrawIndexedPrimitive, so GTAO splits right after the colour grade (before the car's 3D HUD cards) even in SDR.
+  if (Readable(reinterpret_cast<uintptr_t>(vt), (kDrawIndexedSlot + 1) * 4)) {
+    const uint32_t di = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&DrawIndexedHook));
+    static uint32_t* di_vt = nullptr;
+    if (vt != di_vt && vt[kDrawIndexedSlot] != di) {
+      g_draw_indexed = reinterpret_cast<DrawIndexedFn>(vt[kDrawIndexedSlot]);
+      di_vt = vt;
+    }
+    if (!put(&vt[kDrawIndexedSlot], di, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_draw_indexed)))) {
+      g_draw_indexed = nullptr;
+      ss_log("[postfx] cannot write DrawIndexedPrimitive's slot (error %lu); GTAO splits at BeginDisplay", GetLastError());
     }
   }
   if (g_hooked_vt) ss_log("[postfx] the device's vtable changed (%p -> %p): hooked again", g_hooked_vt, vt);
@@ -2064,22 +2645,28 @@ void ss_postfx_start() {
   if (!aa.empty() && aa != "off" && g_aa == AA_OFF) ss_log("[postfx] aa = %s is not off, fxaa, smaa or taa: off", aa.c_str());
   const std::string sh = Setting("SS_SHARPEN", "sharpen");
   if (!sh.empty()) g_sharpen = ParseSharpen(sh);
+  const std::string ao = Setting("SS_AO", "ao");
+  if (!ao.empty()) {
+    g_ao = ss_ao::ParseQuality(ao);
+    if (ao != "off" && g_ao == ss_ao::AO_OFF) ss_log("[postfx] ao = %s is not off, low, medium or high: off", ao.c_str());
+  }
   g_want_aa = g_aa;
   g_want_sharpen = g_sharpen;
+  g_want_ao = g_ao;
   const std::string pr = Setting("SS_SMAA_PREDICATION", "smaa_predication");
   g_pred = !(pr == "false" || pr == "0" || pr == "off" || pr == "no");
   if (const char* j = getenv("SS_TAA_JITTER")) g_taa_jitter = *j != '0';
   const std::string gpu = Setting("SS_HDR_GPU", "hdr_gpu");
   g_gpu = gpu == "1" || gpu == "true" || gpu == "on" || gpu == "yes";
   g_hdr = ss_hdr_wanted();
-  if (g_aa == AA_OFF && g_sharpen <= 0.0f && !g_hdr) return;  // off: nothing is hooked
+  if (g_aa == AA_OFF && g_sharpen <= 0.0f && g_ao == ss_ao::AO_OFF && !g_hdr) return;  // off: nothing is hooked
   if (GetModuleHandleA(nullptr) != reinterpret_cast<HMODULE>(0x400000)) {
-    ss_log("[postfx] unexpected image base; anti-aliasing and sharpening stay off");
+    ss_log("[postfx] unexpected image base; anti-aliasing, sharpening and ambient occlusion stay off");
     return;
   }
   g_start_ms = GetTickCount();
   SwitchesParse();
-  ss_log("[postfx] aa %s, sharpen %.2f, smaa_predication %s%s%s", AaName(g_aa), g_sharpen,
+  ss_log("[postfx] aa %s, sharpen %.2f, ao %s, smaa_predication %s%s%s", AaName(g_aa), g_sharpen, ss_ao::QualityName(g_ao),
          g_pred ? "true" : "false", g_hdr ? "; the frame hooks also carry the HDR passes" : "", g_gpu ? "; the passes are timed (hdr_gpu)" : "");
   CreateThread(nullptr, 0, Thread, nullptr, 0, nullptr);
 }
@@ -2112,12 +2699,13 @@ void ss_postfx_after_update() {
   g_cpu_jitter.Add(CpuNow() - t0);
 }
 
-// The settings menu (menu.cpp): aa and sharpen act at once, but only while the passes' hooks are in (they go in at
-// start when either key was on, never later); otherwise false, and the row says RESTART NEEDED.
+// The settings menu (menu.cpp): aa, sharpen and ao act at once, but only while the passes' hooks are in (they go in at
+// start when any of those keys was on or HDR hooks are active, never later); otherwise false, and the row says RESTART NEEDED.
 bool ss_postfx_apply(const char* key, const char* value) {
   const bool is_aa = !strcmp(key, "aa");
   const bool is_pred = !strcmp(key, "smaa_predication");
-  if (!is_aa && !is_pred && strcmp(key, "sharpen")) return false;
+  const bool is_ao = !strcmp(key, "ao");
+  if (!is_aa && !is_pred && !is_ao && strcmp(key, "sharpen")) return false;
   if (!*static_cast<uint32_t* volatile*>(&g_hooked_vt)) return false;
   const std::string v = value ? value : "";
   if (is_pred) {  // only which edge pass runs: taken at the next frame, nothing is made again
@@ -2125,6 +2713,7 @@ bool ss_postfx_apply(const char* key, const char* value) {
     return true;
   }
   if (is_aa) g_want_aa = ParseAa(v);
+  else if (is_ao) g_want_ao = ss_ao::ParseQuality(v);
   else g_want_sharpen = ParseSharpen(v);
   InterlockedExchange(&g_want_changed, 1);
   return true;
