@@ -1172,9 +1172,17 @@ double Halton(uint32_t i, uint32_t b) {
 }
 
 void TaaSay(const char* what) {
-  if (what == g_taa.said) return;
+  if (!what || what == g_taa.said) return;
   g_taa.said = what;
-  ss_log("[postfx] TAA: %s", what);
+  static const char* said[8] = {};
+  for (const char*& w : said) {
+    if (w == what) return;
+    if (!w) {
+      w = what;
+      ss_log("[postfx] TAA: %s (each state is logged once; counts are in the 3600-frame report)", what);
+      return;
+    }
+  }
 }
 
 // The jitter in the scene's draws (render thread). `on` from the update of a frame that is to be jittered until the
