@@ -56,6 +56,8 @@ void ss_streampool_start();              // streampool.cpp: stream_pool / stream
 void ss_streampool_present();            // streampool.cpp: from the present hook: the pool limit at a level load, the 480-node hold
 void ss_slipstream_start();               // slipstream.cpp: slipstream_fix, the draft streaks' texture and definition (SSPC-31)
 void ss_picture_start();                  // picture.cpp: motion_blur, vignette, screen_gradient, lens_flare, explosion_shake (SSPC-54)
+void ss_tutorial_start();                 // tutorial.cpp: skip_tutorial_intro
+void ss_audio_stop_speech();              // audio.cpp: stops active Speech events on the next FMOD update
 bool ss_picture_clamp_wanted();           // picture.cpp: quality.cpp puts its SetSamplerState hook in for the blur's edge clamp
 // mblur.cpp: motion_blur_quality = low | high, our own motion blur shader in the game's blur pass (SSPC-62)
 bool ss_mblur_deck();                     // SteamDeck=1 in the environment

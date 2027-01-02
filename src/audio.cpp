@@ -117,6 +117,12 @@ bool WantFsbFix() {
   return ParseBool(ss_conf("audio_fsb_fix"), true);
 }
 
+bool WantTutorialSkip() {
+  if (const char* e = getenv("SS_SKIP_TUTORIAL_INTRO")) return ParseBool(e, false);
+  if (!ss_conf_present()) return false;
+  return ParseBool(ss_conf("skip_tutorial_intro"), false);
+}
+
 double WantSfxTrimDb() {
   std::string v;
   if (const char* e = getenv("SS_SFX_TRIM")) v = e; else v = ss_conf("sfx_trim");
@@ -140,6 +146,7 @@ typedef long(__stdcall* PfnCatNum)(void* self, int* n);
 typedef long(__stdcall* PfnCatByIndex)(void* self, int i, void** cat);
 typedef long(__stdcall* PfnCatParent)(void* self, void** cat);
 typedef long(__stdcall* PfnCatGroup)(void* self, void** channel_group);
+typedef long(__stdcall* PfnCatStopAll)(void* self);
 
 PfnGetPreset g_orig_get_preset = nullptr;
 PfnGetPresetByIndex g_orig_by_index = nullptr;
@@ -152,6 +159,7 @@ PfnCatNum g_cat_num = nullptr;
 PfnCatByIndex g_cat_by_index = nullptr;
 PfnCatParent g_cat_parent = nullptr;
 PfnCatGroup g_cat_group = nullptr;
+PfnCatStopAll g_cat_stop_all = nullptr;
 
 // Finds the vtable slot of fmod_event.dll that holds `fn` (a pointer into the DLL's own code, taken from its
 // export table). The slot must sit in a non-executable section and, when given, its neighbours must be the
@@ -350,6 +358,7 @@ CRITICAL_SECTION g_cs;
 void* g_event_system = nullptr;
 volatile LONG g_update_count = 0;
 volatile LONG g_dirty = 0;         // a gain changed: walk and apply on the next update
+volatile LONG g_stop_speech = 0;   // ss_audio_stop_speech(): stop active Speech events on the audio thread
 volatile LONG g_update_state = 0;  // EventSystem::update slot: 0 untouched, 1 installing, 2 wrapped, -1 failed
 volatile LONG g_detour_state = 0;  // ChannelGroup set/getVolume: 0 untouched, 1 installing, 2 wrapped, -1 failed
 volatile LONG g_mixer_ready = 0;   // exports resolved, the hooks can go in
@@ -1235,6 +1244,10 @@ void MlPoll();  // audio_music_log: the event started last is watched
 
 HOOK long HkUpdate(void* self) {
   g_event_system = self;
+  if (InterlockedExchange(&g_stop_speech, 0) && g_orig_get_category && g_cat_stop_all) {
+    void* speech = nullptr;
+    if (g_orig_get_category(self, "Speech", &speech) == 0 && speech) g_cat_stop_all(speech);
+  }
   long r = g_orig_update(self);
   if (g_music_log_cg) MlPoll();
   LONG n = InterlockedIncrement(&g_update_count);
@@ -2767,6 +2780,7 @@ bool PrepareMixer(HMODULE ev) {
   g_cat_by_index = Export<PfnCatByIndex>(ev, SYM_EC("getCategoryByIndex", "HPAPAVEventCategory@2@@Z"));
   g_cat_parent = Export<PfnCatParent>(ev, SYM_EC("getParentCategory", "PAPAVEventCategory@2@@Z"));
   g_cat_group = Export<PfnCatGroup>(ev, SYM_EC("getChannelGroup", "PAPAVChannelGroup@2@@Z"));
+  g_cat_stop_all = Export<PfnCatStopAll>(ev, SYM_EC("stopAllEvents", "XZ"));
   if (fx) {
     g_fx_set = (void*)GetProcAddress(fx, "?setVolume@ChannelGroup@FMOD@@QAG?AW4FMOD_RESULT@@M@Z");
     g_fx_get = (void*)GetProcAddress(fx, "?getVolume@ChannelGroup@FMOD@@QAG?AW4FMOD_RESULT@@PAM@Z");
@@ -2811,9 +2825,10 @@ DWORD WINAPI AudioWorker(LPVOID) {
   if (g_music_log) force = true, g_music_log_cg = 1;  // the groups' volumes come through the channel group wrapper
   g_sidechain = WantSidechain() ? 1 : 0;
   if (g_sidechain) force = true;  // the meters go in on the thread that runs EventSystem::update
+  const bool tutorial_skip = WantTutorialSkip();
   ss_log("[audio] reverb %s, mixer %s%%, sfx_trim %.1f dB%s", reverb ? "on" : "off", vols.c_str(), g_trim_db,
          any_gain || force ? "" : " (all at 100)");
-  if (!reverb && !ss_conf_present() && !any_gain && !force) return 0;  // nothing is touched at all
+  if (!reverb && !ss_conf_present() && !any_gain && !force && !tutorial_skip) return 0;  // nothing is touched at all
   HMODULE ev = nullptr;
   for (int i = 0; i < 18000 && !ev; ++i) {  // the game links fmod_event.dll itself: normally mapped before we run
     ev = GetModuleHandleA("fmod_event.dll");
@@ -2853,13 +2868,14 @@ DWORD WINAPI AudioWorker(LPVOID) {
   // The jumps go in here, at start-up, or never: also when every group is at 100 if the in-game overlay is wanted,
   // so it can move a volume later without patching fmodex.dll while the game's audio thread runs.
   const bool overlay = ss_menu_wanted();
-  if (!any_gain && !force && !overlay) {
+  const bool need_mixer = any_gain || force || overlay;
+  if (!need_mixer && !tutorial_skip) {
     ss_log("[mixer] every group at 100, mixer = false, no overlay: fmodex.dll left alone");
     return 0;
   }
   if (PrepareMixer(ev)) {
-    InstallDetours();
-    if (g_detour_state == 2) EnsureUpdateHook();
+    if (need_mixer) InstallDetours();
+    if (g_detour_state == 2 || tutorial_skip || overlay) EnsureUpdateHook();
   }
   return 0;
 }
@@ -2884,3 +2900,7 @@ extern "C" void ss_mixer_set(int g, int pct) {
 }
 
 void ss_audio_start() { CreateThread(nullptr, 0, AudioWorker, nullptr, 0, nullptr); }
+
+void ss_audio_stop_speech() {
+  InterlockedExchange(&g_stop_speech, 1);
+}

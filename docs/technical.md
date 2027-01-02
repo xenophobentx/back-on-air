@@ -625,6 +625,18 @@ seconds.
 Log: `[boot]` lines, one per front-end step (screen, top layer, save step), `title screen: Press Start passed ...`
 and `main menu reached after N s with no button pressed`, or why it handed off.
 
+### Tutorial intro skip (`skip_tutorial_intro`; `src/tutorial.cpp`)
+
+`skip_tutorial_intro = false | true` (default `false`; `SS_SKIP_TUTORIAL_INTRO`; live on the `GAME` page as
+`SKIP TUTORIAL INTRO`). On the tutorial track (`nem_training`, global byte `0x00D69418 != 0`), the 35-second
+unskippable intro flyover runs inside `Cameras::cGameEventSequenceCameraMode::GetNextMode` (vtable `0x00C5ED6C`,
+slot 4 at `0x00C5ED7C` → `0x00AB1D00`, `__thiscall`, 1 stack arg), where `[this+0x60]` points to the active sequence
+(`float duration` at `+0`) and `[this+0x58]` holds its elapsed time. Wrapping `.rdata` slot `0x00C5ED7C` via
+`ss_write_word` (zero `.text` writes; SecuROM-safe): when enabled at the start of the tutorial intro (`duration >= 10 s`
+and `elapsed < 1 s`), sets `[this+0x58] = duration + 1.0f` and calls `ss_audio_stop_speech()` (stopping the active
+`Speech` category on the next FMOD update) so `GetNextMode` exits cleanly along its native completion path without
+touching `cGameStateIntro` (keeping the normal-race track banner suppressed) or `cLessons`. Log: `[tutorial]`.
+
 ### Texture filtering and detail (`anisotropy`, `draw_distance`, `shadow_distance`, `opponent_cars`; `src/quality.cpp`)
 
 Keys and values as the port's settings rows; `anisotropy` defaults to `game` (PC ORIGINAL), the
@@ -871,7 +883,7 @@ Pages and rows (reviewed for players, SSPC-33):
 | GRAPHICS | ANTI-ALIASING, SHARPENING, TEXTURE FILTERING, DRAW DISTANCE, SHADOW DISTANCE, SHADOW BLENDING (`shadow_smoothing`), POP-IN FADE (`lod_smoothing`), OPPONENT CAR DETAIL, SMOOTH GRADIENTS (`deband`), PRE-COMPILE and PRE-COMPILE ALL TRACKS (`pipeline_warmup`; only under DXVK with the record files) |
 | AUDIO | MASTER, MUSIC, EFFECTS, ENGINES, VOICE, AMBIENCE VOLUME, TRACK REVERB, REVERB AMOUNT, SOUND MIX |
 | CONTROLLER | VIBRATION, VIBRATION STRENGTH, LEFT / RIGHT STICK DEAD ZONE, TRIGGER DEAD ZONE, BUTTON ICONS, CONTROLLERS CONNECTED LATER (`pad_hotplug`) |
-| GAME | SKIP INTRO MOVIES, SKIP PRESS START (`boot_to_menu`), SAVE BACKUPS, ONLINE SIGN-IN and ONLINE NAME (unless `online_server = off`), PC SETTINGS BUTTON IN OPTIONS (`options_prompt`) |
+| GAME | SKIP INTRO MOVIES, SKIP PRESS START (`boot_to_menu`), SKIP TUTORIAL INTRO (`skip_tutorial_intro`), SAVE BACKUPS, ONLINE SIGN-IN and ONLINE NAME (unless `online_server = off`), PC SETTINGS BUTTON IN OPTIONS (`options_prompt`) |
 | ADVANCED | SMAA: USE DEPTH, SHADOW SOFTNESS, SLIPSTREAM EFFECT, 3D SOUND POSITIONS, SURROUND LEVELS FIX, AUTO DUCKING, the twelve group volumes, CONTROLLER LAYER (`pad_support`), OLDER CONTROLLERS AS XBOX, IGNORE CONTROLLER IN BACKGROUND |
 | DEVELOPER (only with `menu_developer = true`) | FRAME LOG, DISPLAY LOG, AUDIO LOG, LOG BUTTONS, SLOW MOTION AT 60 (`takedown_realtime`), SCRIPTED SEQUENCES, REWIND ABOVE 60, STEERING ABOVE 60, LIGHT SOURCES TEST, and every row whose key is not in the menu's key table |
 

@@ -265,6 +265,7 @@ then, set `hdr = false` for a normal picture.
 |---|---|---|
 | `skip_intro` | `true` | Skips the intro movies (title screen in about 14 s instead of 75). Needs `pad_support = true`: the skip presses A on the virtual pad, so with the controller layer off the movies play. |
 | `boot_to_menu` | as `skip_intro` | Passes Press Start for you: straight to the main menu. |
+| `skip_tutorial_intro` | `false` | Skips the intro flyover and announcer voice at the start of the tutorial track. |
 | `save_backups` | `10` | At every start, a copy of your saves goes into `save-backups\<date>` in the game folder. Keeps the newest N (0 = off). |
 | `options_prompt` | `true` | The PC SETTINGS (Y) button on the game's Options screen. |
 | `explosion_shake` | `game` | Camera shake from explosions and Power Plays: `game` (on), `off`. |

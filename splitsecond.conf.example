@@ -287,6 +287,9 @@ skip_intro = true
 # back. A first start without a profile stops at the profile creation (a name to type). Default: as skip_intro.
 # (SS_BOOT_TO_MENU=0|1)
 #boot_to_menu = true
+# Skip the intro flyover and announcer voice at the start of the tutorial track (overlay: GAME > SKIP TUTORIAL INTRO; live). Default false.
+# (SS_SKIP_TUTORIAL_INTRO=0|1)
+skip_tutorial_intro = false
 # Texture filtering (same key and values as the port's ANISOTROPY row). N: every linear-filtered texture with mips is
 # filtered anisotropically at N, whatever the game asked, and N caps what it asks of the others; textures without mips
 # (render targets, colour look-ups) and volume / cube textures are never filtered anisotropically. off: none at all.

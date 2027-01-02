@@ -3544,6 +3544,7 @@ void ss_patch_start(HMODULE self) {
   ss_deband_start();
   ss_slipstream_start();
   ss_picture_start();
+  ss_tutorial_start();
   ss_autopilot_start();
   ss_streampool_start();
 }

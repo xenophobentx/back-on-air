@@ -253,6 +253,8 @@ const KeyInfo kKeys[] = {
     // GAME
     {"skip_intro", LEVEL_PLAYER, MENU_PAGE_GAME, "SKIP INTRO MOVIES", "Skips the logos and the intro film when the game starts. Needs CONTROLLER LAYER on."},
     {"boot_to_menu", LEVEL_PLAYER, MENU_PAGE_GAME, "SKIP PRESS START", "Goes straight to the main menu when the game starts."},
+    {"skip_tutorial_intro", LEVEL_PLAYER, MENU_PAGE_GAME, "SKIP TUTORIAL INTRO",
+     "Skips the intro flyover at the start of the tutorial track so driving starts right away."},
     {"explosion_shake", LEVEL_PLAYER, MENU_PAGE_GAME, "EXPLOSION CAMERA SHAKE",
      "The camera shakes when something explodes near you, such as a Power Play."},
     {"save_backups", LEVEL_PLAYER, MENU_PAGE_GAME, "SAVE BACKUPS",
